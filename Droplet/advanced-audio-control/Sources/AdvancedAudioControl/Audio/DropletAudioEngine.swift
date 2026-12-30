@@ -499,6 +499,8 @@ public final class DropletAudioEngine {
     @ObservationIgnored public private(set) var lastTapError: String? = nil
     @ObservationIgnored private var deviceBoostMultipliers: [String: Double] = [:]
     @ObservationIgnored private var preMuteVolumes: [AudioDeviceID: Float32] = [:]
+    @ObservationIgnored private var softMutedOutputUIDs: Set<String> = []
+    @ObservationIgnored private var softMutedInputUIDs: Set<String> = []
     @ObservationIgnored private var isActivated = false
     @ObservationIgnored private var isHydratingPreferences = false
     @ObservationIgnored private var isApplyingPreferredSwitch = false
@@ -983,6 +985,11 @@ public final class DropletAudioEngine {
             inputDevices[idx].volume = hardwareScalar
             if wasMuted != nextMuted {
                 inputDevices[idx].isMuted = nextMuted
+                if nextMuted {
+                    softMutedInputUIDs.insert(uid)
+                } else {
+                    softMutedInputUIDs.remove(uid)
+                }
                 setHardwareMute(deviceID: inputDevices[idx].deviceID, isInput: true, muted: nextMuted)
             }
             if hardwareScalar > 0.001 && isMicMuted && uid == activeInputUID {
@@ -1003,6 +1010,11 @@ public final class DropletAudioEngine {
         outputDevices[idx].volume = clamped
         if wasMuted != nextMuted {
             outputDevices[idx].isMuted = nextMuted
+            if nextMuted {
+                softMutedOutputUIDs.insert(uid)
+            } else {
+                softMutedOutputUIDs.remove(uid)
+            }
             setHardwareMute(deviceID: outputDevices[idx].deviceID, isInput: false, muted: nextMuted)
         }
         if clamped > 0.001 && isGlobalMuted && (uid == resolvedGlobalMasterUID || uid == activeOutputUID) {
@@ -1029,6 +1041,11 @@ public final class DropletAudioEngine {
             guard let idx = inputDevices.firstIndex(where: { $0.uid == uid }) else { return }
             let next = !inputDevices[idx].isMuted
             inputDevices[idx].isMuted = next
+            if next {
+                softMutedInputUIDs.insert(uid)
+            } else {
+                softMutedInputUIDs.remove(uid)
+            }
             setHardwareMute(deviceID: inputDevices[idx].deviceID, isInput: true, muted: next)
             if uid == activeInputUID {
                 isMicMuted = next
@@ -1037,6 +1054,11 @@ public final class DropletAudioEngine {
             guard let idx = outputDevices.firstIndex(where: { $0.uid == uid }) else { return }
             let next = !outputDevices[idx].isMuted
             outputDevices[idx].isMuted = next
+            if next {
+                softMutedOutputUIDs.insert(uid)
+            } else {
+                softMutedOutputUIDs.remove(uid)
+            }
             setHardwareMute(deviceID: outputDevices[idx].deviceID, isInput: false, muted: next)
             if uid == resolvedGlobalMasterUID {
                 isGlobalMuted = next
@@ -1053,6 +1075,11 @@ public final class DropletAudioEngine {
 
         for idx in outputDevices.indices {
             outputDevices[idx].isMuted = muted
+            if muted {
+                softMutedOutputUIDs.insert(outputDevices[idx].uid)
+            } else {
+                softMutedOutputUIDs.remove(outputDevices[idx].uid)
+            }
             setHardwareMute(deviceID: outputDevices[idx].deviceID, isInput: false, muted: muted)
         }
 
@@ -1079,6 +1106,11 @@ public final class DropletAudioEngine {
 
         for idx in inputDevices.indices {
             inputDevices[idx].isMuted = muted
+            if muted {
+                softMutedInputUIDs.insert(inputDevices[idx].uid)
+            } else {
+                softMutedInputUIDs.remove(inputDevices[idx].uid)
+            }
             setHardwareMute(deviceID: inputDevices[idx].deviceID, isInput: true, muted: muted)
         }
 
@@ -2514,7 +2546,7 @@ public final class DropletAudioEngine {
                 let hwVol = Double(readHardwareVolume(deviceID: deviceID, isInput: false))
                 let boost = deviceBoostMultipliers[uid] ?? 1.0
                 let effectiveVol = hwVol >= 0.995 ? max(hwVol, boost) : hwVol
-                let muted = readHardwareMute(deviceID: deviceID, isInput: false)
+                let muted = readEffectiveMute(deviceID: deviceID, uid: uid, isInput: false)
                 nextOutputs.append(
                     DropletAudioDevice(
                         deviceID: deviceID,
@@ -2535,7 +2567,7 @@ public final class DropletAudioEngine {
 
             if streamChannelCount(deviceID: deviceID, isInput: true) > 0 {
                 let hwVol = Double(readHardwareVolume(deviceID: deviceID, isInput: true))
-                let muted = readHardwareMute(deviceID: deviceID, isInput: true)
+                let muted = readEffectiveMute(deviceID: deviceID, uid: uid, isInput: true)
                 nextInputs.append(
                     DropletAudioDevice(
                         deviceID: deviceID,
@@ -3154,9 +3186,11 @@ public final class DropletAudioEngine {
             if activeInputUID != dev.uid {
                 activeInputUID = dev.uid
             }
-            let muted = readHardwareMute(deviceID: dev.deviceID, isInput: true)
-            if isMicMuted != muted {
-                isMicMuted = muted
+            if hasSettableHardwareMute(deviceID: dev.deviceID, isInput: true) {
+                let muted = readHardwareMute(deviceID: dev.deviceID, isInput: true)
+                if isMicMuted != muted {
+                    isMicMuted = muted
+                }
             }
             return
         }
@@ -3169,11 +3203,13 @@ public final class DropletAudioEngine {
         if activeOutputUID != dev.uid {
             activeOutputUID = dev.uid
         }
-        let muted = readHardwareMute(deviceID: dev.deviceID, isInput: false)
-        if dev.uid == resolvedGlobalMasterUID && isGlobalMuted != muted {
-            isGlobalMuted = muted
-            for app in apps {
-                taps[app.id]?.isMuted = muted || app.isMuted
+        if hasSettableHardwareMute(deviceID: dev.deviceID, isInput: false) {
+            let muted = readHardwareMute(deviceID: dev.deviceID, isInput: false)
+            if dev.uid == resolvedGlobalMasterUID && isGlobalMuted != muted {
+                isGlobalMuted = muted
+                for app in apps {
+                    taps[app.id]?.isMuted = muted || app.isMuted
+                }
             }
         }
         if previousActive != activeOutputUID && globalMasterDeviceUID == nil {
@@ -3720,6 +3756,7 @@ public final class DropletAudioEngine {
             guard let idx = inputDevices.firstIndex(where: { $0.deviceID == deviceID }) else { return }
             let uid = inputDevices[idx].uid
             if draggingDeviceUID == uid { return }
+            guard hasSettableHardwareMute(deviceID: deviceID, isInput: true) else { return }
             let muted = readHardwareMute(deviceID: deviceID, isInput: true)
             if inputDevices[idx].isMuted != muted {
                 inputDevices[idx].isMuted = muted
@@ -3733,6 +3770,7 @@ public final class DropletAudioEngine {
         guard let idx = outputDevices.firstIndex(where: { $0.deviceID == deviceID }) else { return }
         let uid = outputDevices[idx].uid
         if draggingDeviceUID == uid { return }
+        guard hasSettableHardwareMute(deviceID: deviceID, isInput: false) else { return }
         let muted = readHardwareMute(deviceID: deviceID, isInput: false)
         if outputDevices[idx].isMuted != muted {
             outputDevices[idx].isMuted = muted
@@ -4318,16 +4356,49 @@ public final class DropletAudioEngine {
         }
     }
 
+    private func hasSettableHardwareMute(deviceID: AudioDeviceID, isInput: Bool) -> Bool {
+        let scope = isInput ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput
+        for element: UInt32 in [kAudioObjectPropertyElementMain, 1, 2] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: scope,
+                mElement: element
+            )
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &addr),
+               AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+               settable.boolValue {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func readEffectiveMute(deviceID: AudioDeviceID, uid: String, isInput: Bool) -> Bool {
+        if isInput && isMicMuted { return true }
+        if !isInput && isGlobalMuted { return true }
+        if hasSettableHardwareMute(deviceID: deviceID, isInput: isInput) {
+            return readHardwareMute(deviceID: deviceID, isInput: isInput)
+        }
+        return isInput ? softMutedInputUIDs.contains(uid) : softMutedOutputUIDs.contains(uid)
+    }
+
     private func readHardwareMute(deviceID: AudioDeviceID, isInput: Bool) -> Bool {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: isInput ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        guard AudioObjectHasProperty(deviceID, &addr) else { return false }
-        var muted: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        return AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &muted) == noErr && muted != 0
+        let scope = isInput ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput
+        for element: UInt32 in [kAudioObjectPropertyElementMain, 1, 2] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: scope,
+                mElement: element
+            )
+            guard AudioObjectHasProperty(deviceID, &addr) else { continue }
+            var muted: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            if AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &muted) == noErr {
+                return muted != 0
+            }
+        }
+        return false
     }
 
     private func setHardwareMute(deviceID: AudioDeviceID, isInput: Bool, muted: Bool) {
