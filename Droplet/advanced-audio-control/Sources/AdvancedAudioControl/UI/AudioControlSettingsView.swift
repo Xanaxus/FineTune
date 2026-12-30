@@ -56,6 +56,23 @@ struct AudioControlSettingsPane: View {
     let onOpenShortcuts: () -> Void
     let onOpenMixer: () -> Void
 
+    private static let systemDefaultOptionID = "__system_default__"
+
+    private var globalMasterSelection: Binding<String> {
+        Binding(
+            get: {
+                if let uid = engine.globalMasterDeviceUID,
+                   engine.outputDevices.contains(where: { $0.uid == uid }) {
+                    return uid
+                }
+                return Self.systemDefaultOptionID
+            },
+            set: { uid in
+                engine.setGlobalMaster(deviceUID: uid == Self.systemDefaultOptionID ? nil : uid)
+            }
+        )
+    }
+
     var body: some View {
         DropletSettingsPane {
             // Sub-page navigation rows matching Droppy's native Settings design
@@ -63,12 +80,6 @@ struct AudioControlSettingsPane: View {
                 settingsSectionHeader("Settings")
             } content: {
                 DropletSettingsCard {
-                    DropletSettingsPageLink(
-                        "Output & input per app",
-                        subtitle: "Route each app's speakers and microphone input",
-                        page: AudioControlSettingsPageID.outputPerApp,
-                        icon: DropletSettingsIconLoader.image(named: "OutputPerApp")
-                    )
                     DropletSettingsPageLink(
                         "Preferred devices",
                         subtitle: "Set automatic priority when audio devices connect",
@@ -87,6 +98,50 @@ struct AudioControlSettingsPane: View {
                         page: AudioControlSettingsPageID.liveActivity,
                         icon: DropletSettingsIconLoader.image(named: "LiveActivity")
                     )
+                }
+            }
+
+            DropletSettingsSection {
+                settingsSectionHeader("Global Master")
+            } content: {
+                DropletSettingsCard {
+                    DropletControlRow(
+                        title: "Global Volume reference",
+                        infoTip: "Apps routed to Global Master automatically play through this output device, or follow macOS System Default when switching outputs."
+                    ) {
+                        DropletLiquidMenuPicker(
+                            "Global Master",
+                            selection: globalMasterSelection,
+                            options: [
+                                SettingsPickerOption(
+                                    id: Self.systemDefaultOptionID,
+                                    title: "Follow System Default",
+                                    icon: "globe"
+                                )
+                            ] + engine.outputDevices.map {
+                                SettingsPickerOption(id: $0.uid, title: $0.name, icon: $0.symbolName)
+                            }
+                        )
+                    }
+                    DropletControlRow(
+                        title: "Reset app routing overrides",
+                        infoTip: "Return all applications to follow Global Master settings."
+                    ) {
+                        Button("Reset all to Global") {
+                            engine.resetAllAppRoutesToGlobal()
+                        }
+                        .controlSize(.small)
+                    }
+                    DropletControlRow(
+                        title: "Reset microphone overrides",
+                        infoTip: "Return all applications to follow the default microphone."
+                    ) {
+                        Button("Reset all to Default") {
+                            engine.resetAllAppInputRoutesToDefault()
+                        }
+                        .controlSize(.small)
+                        .disabled(engine.savedAppInputRoutes.isEmpty)
+                    }
                 }
             }
 
@@ -122,12 +177,6 @@ struct AudioControlSettingsPane: View {
                         .fixedSize()
                     }
                     DropletControlRow(
-                        title: "Global Master output",
-                        infoTip: "Default audio device for apps set to follow Global Settings. You can also right-click any output device in the notch and choose Set as Global Volume."
-                    ) {
-                        DropletValuePill(text: engine.resolvedGlobalMasterName)
-                    }
-                    DropletControlRow(
                         title: "Keyboard shortcuts",
                         infoTip: "Assign global shortcuts to open Advanced Audio Control, toggle Global Mute, toggle Mic Mute, toggle 200% Boost Mode, or increase/decrease the focused app's volume."
                     ) {
@@ -148,13 +197,15 @@ struct AudioControlSettingsPane: View {
                 }
             }
         }
-        .onAppear { engine.beginObservingSurface() }
+        .onAppear {
+            engine.beginObservingSurface()
+            engine.refreshAllDevices(triggerPreferredSwitch: false)
+        }
         .onDisappear { engine.endObservingSurface() }
     }
 }
 
 enum AudioControlSettingsPageID {
-    static let outputPerApp = "output-per-app"
     static let preferredDevices = "preferred-devices"
     static let equalizerBoost = "equalizer-boost"
     static let liveActivity = "live-activity"
@@ -445,260 +496,307 @@ private struct PriorityListDropDelegate: DropDelegate {
     }
 }
 
-// MARK: - Sub-Page 2: Output Per App
+// MARK: - Sub-Page 2: Preferred Devices (Settings Only)
 
-struct OutputPerAppSettingsPage: View {
+// MARK: - AutoEQ Headphone Correction Settings Section
+
+private struct AutoEQSettingsSection: View {
     let engine: DropletAudioEngine
+    @State private var selectedDeviceUID: String = ""
+    @State private var searchQuery: String = ""
+    @State private var isFetchingProfile: Bool = false
+    @State private var showingImporter: Bool = false
+    @State private var showCustomCreator: Bool = false
+    @State private var customName: String = ""
+    @State private var customParametricText: String = "Preamp: -4.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.0"
 
-    private var globalMasterSelection: Binding<String> {
-        Binding(
-            get: { engine.resolvedGlobalMasterUID },
-            set: { uid in engine.setGlobalMaster(deviceUID: uid) }
-        )
+    private var targetDeviceUID: String {
+        if !selectedDeviceUID.isEmpty,
+           engine.outputDevices.contains(where: { $0.uid == selectedDeviceUID }) {
+            return selectedDeviceUID
+        }
+        return engine.resolvedGlobalMasterUID.isEmpty
+            ? (engine.outputDevices.first?.uid ?? "")
+            : engine.resolvedGlobalMasterUID
+    }
+
+    private var currentProfile: DropletAutoEQProfile? {
+        guard !targetDeviceUID.isEmpty else { return nil }
+        return engine.selectedAutoEQProfile(for: targetDeviceUID)
+    }
+
+    private var matchingEntries: [DropletAutoEQCatalogEntry] {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        let terms = query.lowercased().split(whereSeparator: { $0.isWhitespace })
+        return engine.autoEQCatalogService.catalog
+            .filter { entry in
+                let haystack = "\(entry.name) \(entry.measuredBy)".lowercased()
+                return terms.allSatisfy { haystack.contains($0) }
+            }
+            .prefix(8)
+            .map { $0 }
     }
 
     var body: some View {
-        DropletSettingsPage {
-            DropletSettingsSection {
-                settingsSectionHeader("Global Master")
-            } content: {
-                DropletSettingsCard {
+        DropletSettingsSection {
+            settingsSectionHeader("AutoEQ headphone correction")
+        } content: {
+            DropletSettingsCard {
+                if !engine.outputDevices.isEmpty {
                     DropletControlRow(
-                        title: "Global Volume reference",
-                        infoTip: "Apps routed to Global Master automatically play through this output device."
+                        title: "Output device",
+                        infoTip: "Each output device can store its own AutoEQ headphone correction profile."
                     ) {
-                        if engine.outputDevices.isEmpty {
-                            DropletValuePill(text: "System Default")
-                        } else {
-                            DropletLiquidMenuPicker(
-                                "Global Master",
-                                selection: globalMasterSelection,
-                                options: engine.outputDevices.map {
-                                    SettingsPickerOption(id: $0.uid, title: $0.name, icon: $0.symbolName)
-                                }
-                            )
-                        }
+                        let binding = Binding<String>(
+                            get: { targetDeviceUID },
+                            set: { selectedDeviceUID = $0 }
+                        )
+                        DropletLiquidMenuPicker(
+                            "Output device",
+                            selection: binding,
+                            options: engine.outputDevices.map {
+                                SettingsPickerOption(id: $0.uid, title: $0.name, icon: "speaker.wave.2.fill")
+                            }
+                        )
                     }
-                    DropletControlRow(
-                        title: "Reset app routing overrides",
-                        infoTip: "Return all applications to follow Global Master settings."
-                    ) {
-                        Button("Reset all to Global") {
-                            engine.resetAllAppRoutesToGlobal()
+                }
+
+                if let profile = currentProfile {
+                    DropletToggleRow(
+                        title: "Enable AutoEQ (\(profile.name))",
+                        subtitle: profile.measuredBy.map { "Measured by \($0) · \(profile.filters.count) filters" }
+                            ?? "\(profile.filters.count) parametric filters",
+                        isOn: Binding(
+                            get: { engine.isAutoEQEnabled(for: targetDeviceUID) },
+                            set: { enabled in
+                                if enabled != engine.isAutoEQEnabled(for: targetDeviceUID) {
+                                    engine.toggleAutoEQ(forDeviceUID: targetDeviceUID)
+                                }
+                            }
+                        )
+                    )
+
+                    DropletControlRow(title: "Remove AutoEQ profile") {
+                        Button("Clear") {
+                            engine.clearAutoEQ(forDeviceUID: targetDeviceUID)
                         }
                         .controlSize(.small)
                     }
                 }
-            }
 
-            DropletSettingsSection {
-                settingsSectionHeader("Output per app")
-            } content: {
-                DropletSettingsCard {
-                    if engine.apps.isEmpty {
-                        Text("Play audio in any app to route its output independently.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        let outputOptions: [SettingsPickerOption<String>] = [
-                            SettingsPickerOption(
-                                id: "__global__",
-                                title: "Global Master",
-                                icon: "globe"
-                            )
-                        ] + engine.outputDevices.map {
-                            SettingsPickerOption(id: $0.uid, title: $0.name, icon: $0.symbolName)
+                DropletToggleRow(
+                    title: "Apply profile preamp",
+                    subtitle: "Reduces gain before EQ to prevent clipping. Turn off to rely on the soft limiter.",
+                    isOn: Binding(
+                        get: { engine.autoEQPreampEnabled },
+                        set: { engine.setAutoEQPreampEnabled($0) }
+                    )
+                )
+
+                DropletControlRow(
+                    title: "Search AutoEQ catalog",
+                    infoTip: "Fetches ParametricEQ profiles directly from the AutoEQ repository."
+                ) {
+                    HStack(spacing: 6) {
+                        TextField("", text: $searchQuery, prompt: Text("e.g. Sennheiser HD 600"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 170)
+
+                        if engine.autoEQCatalogService.catalogState == .idle {
+                            Button("Load") {
+                                Task {
+                                    await engine.autoEQCatalogService.loadCatalogIfNeeded()
+                                }
+                            }
+                            .controlSize(.small)
+                        } else if engine.autoEQCatalogService.catalogState == .loading || isFetchingProfile {
+                            ProgressView()
+                                .controlSize(.small)
                         }
 
-                        ForEach(engine.apps) { app in
-                            let selection = Binding<String>(
-                                get: { app.routedDeviceUID ?? "__global__" },
-                                set: { next in
-                                    engine.setAppRoute(pid: app.id, deviceUID: next == "__global__" ? nil : next)
-                                }
-                            )
+                        Button("Import .txt") {
+                            showingImporter = true
+                        }
+                        .controlSize(.small)
 
-                            DropletControlRow(title: app.name) {
-                                DropletLiquidMenuPicker(
-                                    "\(app.name) output",
-                                    selection: selection,
-                                    options: outputOptions
+                        Button(showCustomCreator ? "Cancel" : "Create") {
+                            showCustomCreator.toggle()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if showCustomCreator {
+                    DropletControlRow(title: "Custom AutoEQ name") {
+                        TextField("", text: $customName, prompt: Text("My Headphones"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 200)
+                    }
+
+                    DropletStackedRow(
+                        title: "ParametricEQ filters",
+                        infoTip: "Paste EqualizerAPO filter lines (Preamp, PK/LS/HS)."
+                    ) {
+                        VStack(alignment: .trailing, spacing: 6) {
+                            TextEditor(text: $customParametricText)
+                                .font(.system(size: 11, design: .monospaced))
+                                .frame(height: 68)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
                                 )
+                            Button("Save & Apply") {
+                                guard !targetDeviceUID.isEmpty else { return }
+                                if engine.createCustomAutoEQProfile(
+                                    name: customName,
+                                    parametricText: customParametricText,
+                                    forDeviceUID: targetDeviceUID
+                                ) {
+                                    customName = ""
+                                    showCustomCreator = false
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+
+                ForEach(matchingEntries) { entry in
+                    DropletControlRow(
+                        title: "\(entry.name) (\(entry.measuredBy))"
+                    ) {
+                        Button("Apply") {
+                            guard !targetDeviceUID.isEmpty else { return }
+                            isFetchingProfile = true
+                            Task {
+                                if let profile = await engine.autoEQCatalogService.fetchProfile(for: entry) {
+                                    engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
+                                    searchQuery = ""
+                                }
+                                isFetchingProfile = false
                             }
                         }
-                    }
-                }
-            }
-
-            DropletSettingsSection {
-                settingsSectionHeader("Microphone per app")
-            } content: {
-                DropletSettingsCard {
-                    DropletControlRow(
-                        title: "Reset microphone overrides",
-                        infoTip: "When an app with an assigned microphone starts capturing audio, macOS automatically switches system input to that mic and restores your preferred mic when it stops."
-                    ) {
-                        Button("Reset all to Default") {
-                            engine.resetAllAppInputRoutesToDefault()
-                        }
                         .controlSize(.small)
-                        .disabled(engine.savedAppInputRoutes.isEmpty)
-                    }
-
-                    let savedOffline = engine.savedOnlyInputAppRules
-                    if engine.inputApps.isEmpty && savedOffline.isEmpty {
-                        Text("Assign a microphone to any running app below — macOS switches automatically when that app records.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        let baseInputOptions: [SettingsPickerOption<String>] = [
-                            SettingsPickerOption(
-                                id: "__default__",
-                                title: "Follow Default Mic",
-                                icon: "globe"
-                            )
-                        ] + engine.inputDevices.map {
-                            SettingsPickerOption(id: $0.uid, title: $0.name, icon: "mic.fill")
-                        }
-                        let connectedInputUIDs = Set(engine.inputDevices.map(\.uid))
-
-                        ForEach(engine.inputApps) { app in
-                            inputAppSettingsRow(
-                                persistenceID: app.persistenceID,
-                                name: app.isCapturingInput ? "\(app.name) (Live)" : app.name,
-                                assignedUID: app.assignedInputUID,
-                                baseOptions: baseInputOptions,
-                                connectedInputUIDs: connectedInputUIDs
-                            )
-                        }
-
-                        ForEach(savedOffline, id: \.persistenceID) { rule in
-                            inputAppSettingsRow(
-                                persistenceID: rule.persistenceID,
-                                name: rule.name,
-                                assignedUID: rule.assignedUID,
-                                baseOptions: baseInputOptions,
-                                connectedInputUIDs: connectedInputUIDs
-                            )
-                        }
+                        .disabled(isFetchingProfile)
                     }
                 }
-
-                HStack {
-                    Spacer()
-                    AddInputAppButton(
-                        appsProvider: { engine.assignableRunningAppsForInput() },
-                        hasInputs: !engine.inputDevices.isEmpty,
-                        onAdd: { app in
-                            let defaultTarget = engine.activeInputUID.isEmpty
-                                ? engine.inputDevices.first?.uid
-                                : engine.activeInputUID
-                            engine.setAppInputRoute(
-                                persistenceID: app.persistenceID,
-                                appName: app.name,
-                                deviceUID: defaultTarget
-                            )
-                        }
-                    )
-                }
-                .padding(.top, 4)
             }
         }
-        .onAppear {
-            engine.beginObservingSurface()
-            engine.refreshAllDevices(triggerPreferredSwitch: false)
+        .task {
+            await engine.autoEQCatalogService.loadCatalogIfNeeded()
         }
-        .onDisappear {
-            engine.endObservingSurface()
-        }
-    }
-
-    private func inputAppSettingsRow(
-        persistenceID: String,
-        name: String,
-        assignedUID: String?,
-        baseOptions: [SettingsPickerOption<String>],
-        connectedInputUIDs: Set<String>
-    ) -> some View {
-        let selection = Binding<String>(
-            get: { assignedUID ?? "__default__" },
-            set: { next in
-                engine.setAppInputRoute(
-                    persistenceID: persistenceID,
-                    appName: name.replacingOccurrences(of: " (Live)", with: ""),
-                    deviceUID: next == "__default__" ? nil : next
-                )
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first, !targetDeviceUID.isEmpty,
+               let profile = engine.autoEQCatalogService.importProfile(from: url) {
+                engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
             }
-        )
-
-        var options = baseOptions
-        if let assignedUID, !connectedInputUIDs.contains(assignedUID) {
-            let offlineName = engine.knownInputNames[assignedUID] ?? assignedUID
-            options.append(
-                SettingsPickerOption(
-                    id: assignedUID,
-                    title: "\(offlineName) (Not connected)",
-                    icon: "mic.slash.fill"
-                )
-            )
-        }
-
-        return DropletControlRow(title: name) {
-            DropletLiquidMenuPicker(
-                "\(name) microphone",
-                selection: selection,
-                options: options
-            )
         }
     }
 }
 
-private struct AddInputAppButton: View {
-    let appsProvider: () -> [DropletAssignableApp]
-    let hasInputs: Bool
-    let onAdd: (DropletAssignableApp) -> Void
+// MARK: - Saved Custom EQ Presets Settings Section
+
+private struct SavedEQPresetsSettingsSection: View {
+    let engine: DropletAudioEngine
+    @State private var presetName: String = ""
+    @State private var draftLowDB: Double = 0
+    @State private var draftMidDB: Double = 0
+    @State private var draftHighDB: Double = 0
 
     var body: some View {
-        DroppyKitLiquidMenuButton(
-            title: "Add app",
-            attachment: .topTrailing,
-            items: {
-                let apps = appsProvider()
-                if apps.isEmpty || !hasInputs {
-                    return [
-                        DropletLiquidMenuItem(
-                            title: hasInputs ? "No additional running apps" : "No microphones connected",
-                            systemImage: "checkmark.circle",
-                            isEnabled: false
-                        )
-                    ]
+        DropletSettingsSection {
+            settingsSectionHeader("Saved EQ presets")
+        } content: {
+            DropletSettingsCard {
+                DropletControlRow(
+                    title: "Create preset",
+                    infoTip: "Saved presets are stored in Droppy preferences and persist across updates."
+                ) {
+                    HStack(spacing: 6) {
+                        TextField("", text: $presetName, prompt: Text("Preset name"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 150)
+
+                        Button("From Master") {
+                            draftLowDB = Double(engine.masterEQ.lowDB)
+                            draftMidDB = Double(engine.masterEQ.midDB)
+                            draftHighDB = Double(engine.masterEQ.highDB)
+                        }
+                        .controlSize(.small)
+
+                        Button("Save") {
+                            let eq = DropletThreeBandEQ(
+                                lowDB: draftLowDB,
+                                midDB: draftMidDB,
+                                highDB: draftHighDB,
+                                isEnabled: true
+                            )
+                            engine.saveCustomEQPreset(name: presetName, eq: eq)
+                            presetName = ""
+                        }
+                        .controlSize(.small)
+                        .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
-                return apps.map { app in
-                    DropletLiquidMenuItem(
-                        title: app.name,
-                        systemImage: "app.fill",
-                        action: { onAdd(app) }
-                    )
+
+                DropletSliderRow(
+                    title: "Low",
+                    value: String(format: "%+.1f dB", draftLowDB),
+                    binding: $draftLowDB,
+                    range: -12...12,
+                    step: 0.5
+                )
+                DropletSliderRow(
+                    title: "Mid",
+                    value: String(format: "%+.1f dB", draftMidDB),
+                    binding: $draftMidDB,
+                    range: -12...12,
+                    step: 0.5
+                )
+                DropletSliderRow(
+                    title: "High",
+                    value: String(format: "%+.1f dB", draftHighDB),
+                    binding: $draftHighDB,
+                    range: -12...12,
+                    step: 0.5
+                )
+
+                ForEach(engine.customEQPresets) { preset in
+                    DropletControlRow(title: preset.name) {
+                        HStack(spacing: 6) {
+                            Button("Master") {
+                                withAnimation(DroppyAnimation.state) {
+                                    engine.setMasterEQ(preset.eq)
+                                }
+                            }
+                            .controlSize(.small)
+
+                            Button("Apps") {
+                                for app in engine.apps {
+                                    engine.setAppEQ(pid: app.id, eq: preset.eq)
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled(engine.apps.isEmpty)
+
+                            Button("Delete") {
+                                engine.deleteCustomEQPreset(id: preset.id)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
                 }
             }
-        ) {
-            HStack(spacing: 5) {
-                Text("Add app")
-                    .font(.system(size: 12.5, weight: .medium))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-            }
-            .foregroundStyle(!hasInputs ? .tertiary : .secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(0.08))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
-            )
         }
-        .disabled(!hasInputs)
     }
 }
 
@@ -826,6 +924,10 @@ struct EqualizerBoostSettingsPage: View {
                     }
                 }
             }
+
+            AutoEQSettingsSection(engine: engine)
+
+            SavedEQPresetsSettingsSection(engine: engine)
 
             // Live EQ waveform sensitivity and low/low-mid noise settings
             DropletSettingsSection {
