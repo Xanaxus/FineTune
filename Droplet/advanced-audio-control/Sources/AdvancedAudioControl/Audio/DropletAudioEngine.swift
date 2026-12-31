@@ -299,13 +299,73 @@ public final class DropletAudioEngine {
         set { equalizerMode = newValue ? .advanced : .basic }
     }
 
+    public enum EQExperienceTier: String, CaseIterable, Identifiable, Codable, Sendable {
+        case basic = "Basic"
+        case conductor = "Conductor"
+        case maestro = "Maestro"
+
+        public var id: String { rawValue }
+    }
+
+    public var eqExperienceTier: EQExperienceTier = .basic {
+        didSet {
+            guard oldValue != eqExperienceTier else { return }
+            let targetMode: DropletEQMode = (eqExperienceTier == .basic) ? .basic : .advanced
+            if equalizerMode != targetMode {
+                equalizerMode = targetMode
+            }
+            persistPreferences(PrefKey.eqExperienceTier)
+        }
+    }
+
     // Master EQ applied globally across all active audio apps
     public var masterEQ: DropletThreeBandEQ = .flat
     public var isGraphicEQEnabled: Bool = true {
         didSet {
-            guard oldValue != isGraphicEQEnabled else { return }
+            guard !isHydratingPreferences, oldValue != isGraphicEQEnabled else { return }
+            if isGraphicEQEnabled {
+                lastActiveEQMode = .graphic
+                if isCustomEQEnabled {
+                    isCustomEQEnabled = false
+                }
+            }
             syncAllTapEQs()
             persistPreferences(PrefKey.graphicEQEnabled)
+        }
+    }
+    public var isCustomEQEnabled: Bool = false {
+        didSet {
+            guard !isHydratingPreferences, oldValue != isCustomEQEnabled else { return }
+            if isCustomEQEnabled {
+                lastActiveEQMode = .custom
+                if isGraphicEQEnabled {
+                    isGraphicEQEnabled = false
+                }
+            } else if autoEQCatalogService.savedProfiles["__live_preview__"] != nil
+                        || autoEQSelections.values.contains(where: { $0.profileID == "__live_preview__" }) {
+                deleteSavedAutoEQProfile(id: "__live_preview__")
+            }
+            syncAllTapEQs()
+            persistPreferences(PrefKey.customEQEnabled)
+        }
+    }
+
+    public var isAnyEQEnabled: Bool {
+        isGraphicEQEnabled || isCustomEQEnabled
+    }
+
+    public func toggleEQBypass() {
+        if isAnyEQEnabled {
+            lastActiveEQMode = isCustomEQEnabled ? .custom : .graphic
+            if isGraphicEQEnabled { isGraphicEQEnabled = false }
+            if isCustomEQEnabled { isCustomEQEnabled = false }
+        } else {
+            switch lastActiveEQMode {
+            case .graphic:
+                isGraphicEQEnabled = true
+            case .custom:
+                isCustomEQEnabled = true
+            }
         }
     }
 
@@ -510,6 +570,8 @@ public final class DropletAudioEngine {
     @ObservationIgnored private var softMutedInputUIDs: Set<String> = []
     @ObservationIgnored private var isActivated = false
     @ObservationIgnored private var isHydratingPreferences = false
+    private enum ActiveEQMode { case graphic, custom }
+    @ObservationIgnored private var lastActiveEQMode: ActiveEQMode = .graphic
     @ObservationIgnored private var isApplyingPreferredSwitch = false
     @ObservationIgnored private var suppressHUD = true
     @ObservationIgnored private var suppressNextBoostHUD = false
@@ -625,8 +687,10 @@ public final class DropletAudioEngine {
         static let sliderBarAnimationSpeed = "ui.sliderBarAnimationSpeed"
         static let waveformSensitivity = "eq.waveformSensitivity"
         static let equalizerMode = "eq.mode"
+        static let eqExperienceTier = "eq.experienceTier"
         static let equalizerAppearance = "eq.appearance"
         static let graphicEQEnabled = "eq.graphicEQEnabled"
+        static let customEQEnabled = "eq.customEQEnabled"
         static let autoEQSelections = "eq.autoEQSelections"
         static let autoEQPreampEnabled = "eq.autoEQPreampEnabled"
         static let autoEQProfiles = "eq.autoEQProfiles"
@@ -1340,7 +1404,7 @@ public final class DropletAudioEngine {
 
     /// Effective EQ applied to `app` (Master EQ summed with per-app EQ in the active mode).
     private func effectiveEQ(for app: DropletAudioApp, masterOverride: DropletThreeBandEQ? = nil) -> DropletThreeBandEQ {
-        guard isGraphicEQEnabled else { return .flat }
+        guard isGraphicEQEnabled || isCustomEQEnabled else { return .flat }
         return (masterOverride ?? masterEQ).combined(with: app.eq, mode: equalizerMode)
     }
 
@@ -1432,6 +1496,65 @@ public final class DropletAudioEngine {
         autoEQSelections[deviceUID] = DropletAutoEQSelection(profileID: profile.id, isEnabled: true)
         applyAutoEQToTaps()
         persistPreferences(PrefKey.autoEQSelections, PrefKey.autoEQProfiles)
+    }
+
+    public func saveAutoEQProfile(_ profile: DropletAutoEQProfile) {
+        autoEQCatalogService.saveProfile(profile)
+        persistPreferences(PrefKey.autoEQProfiles)
+    }
+
+    public func deleteSavedAutoEQProfile(id: String) {
+        autoEQCatalogService.deleteProfile(id: id)
+        let affectedDeviceUIDs = autoEQSelections.compactMap { uid, selection in
+            selection.profileID == id ? uid : nil
+        }
+        for uid in affectedDeviceUIDs {
+            autoEQSelections.removeValue(forKey: uid)
+        }
+        if !affectedDeviceUIDs.isEmpty {
+            applyAutoEQToTaps()
+            persistPreferences(PrefKey.autoEQSelections, PrefKey.autoEQProfiles)
+        } else {
+            persistPreferences(PrefKey.autoEQProfiles)
+        }
+    }
+
+    public func clearLivePreviewAutoEQ(forDeviceUID deviceUID: String) {
+        let previewID = "__live_preview__"
+        var changedSelections = false
+        if autoEQSelections[deviceUID]?.profileID == previewID {
+            autoEQSelections.removeValue(forKey: deviceUID)
+            changedSelections = true
+        }
+        let hasPreviewProfile = autoEQCatalogService.savedProfiles[previewID] != nil
+        let stillReferenced = autoEQSelections.values.contains { $0.profileID == previewID }
+        if hasPreviewProfile && !stillReferenced {
+            autoEQCatalogService.deleteProfile(id: previewID)
+        }
+        if changedSelections {
+            applyAutoEQToTaps()
+            persistPreferences(PrefKey.autoEQSelections, PrefKey.autoEQProfiles)
+        } else if hasPreviewProfile && !stillReferenced {
+            persistPreferences(PrefKey.autoEQProfiles)
+        }
+    }
+
+    public func setAutoEQEnabled(_ enabled: Bool, forDeviceUID deviceUID: String) {
+        guard var selection = autoEQSelections[deviceUID] else { return }
+        guard selection.isEnabled != enabled else { return }
+        selection.isEnabled = enabled
+        autoEQSelections[deviceUID] = selection
+        applyAutoEQToTaps()
+        persistPreferences(PrefKey.autoEQSelections)
+    }
+
+    public func shouldShowAutoEQCombineWarning(for deviceUID: String) -> Bool {
+        guard !deviceUID.isEmpty, isAutoEQEnabled(for: deviceUID) else { return false }
+        let activeForWarning = isGraphicEQEnabled || (isCustomEQEnabled && eqExperienceTier == .basic)
+        guard activeForWarning else { return false }
+        return !masterEQ.isFlat(for: equalizerMode)
+            || (isGraphicEQEnabled && defaultEQPreset != .flat)
+            || apps.contains(where: { !$0.eq.isFlat(for: equalizerMode) })
     }
 
     public func createCustomAutoEQProfile(name: String, parametricText: String, forDeviceUID deviceUID: String) -> Bool {
@@ -1952,6 +2075,63 @@ public final class DropletAudioEngine {
         persistPreferences(PrefKey.defaultPreset, PrefKey.appEQ)
     }
 
+    public var hasAppVolumeOrMuteOverrides: Bool {
+        apps.contains { abs($0.gain - 1.0) > 0.005 || $0.isMuted }
+    }
+
+    public var hasAnyAppOverrides: Bool {
+        apps.contains {
+            abs($0.gain - 1.0) > 0.005
+                || $0.isMuted
+                || $0.routedDeviceUID != nil
+                || !$0.eq.isFlat(for: equalizerMode)
+        }
+            || !savedAppGains.isEmpty
+            || !savedAppMutes.isEmpty
+            || !savedAppRoutes.isEmpty
+            || !savedAppEQ.isEmpty
+    }
+
+    public func resetAllAppVolumesAndMutes() {
+        savedAppGains.removeAll()
+        savedAppMutes.removeAll()
+        for i in apps.indices {
+            apps[i].gain = 1.0
+            apps[i].isMuted = false
+            if let tap = taps[apps[i].id] {
+                tap.gain = Float(effectiveGain(for: apps[i]))
+                tap.isMuted = isGlobalMuted
+            }
+        }
+        schedulePruneUnneededTaps()
+        persistPreferences(PrefKey.appGains, PrefKey.appMutes)
+    }
+
+    public func resetAllAppOverrides() {
+        savedAppGains.removeAll()
+        savedAppMutes.removeAll()
+        savedAppRoutes.removeAll()
+        savedAppEQ.removeAll()
+        let targetUID = resolvedGlobalMasterUID
+        let mode = equalizerMode
+        for i in apps.indices {
+            apps[i].gain = 1.0
+            apps[i].isMuted = false
+            apps[i].routedDeviceUID = nil
+            apps[i].eq = .flat
+            if let tap = taps[apps[i].id] {
+                tap.gain = Float(effectiveGain(for: apps[i]))
+                tap.isMuted = isGlobalMuted
+                if !targetUID.isEmpty {
+                    rerouteTap(for: apps[i], to: targetUID)
+                }
+                tap.updateEQ(effectiveEQ(for: apps[i]), mode: mode)
+            }
+        }
+        schedulePruneUnneededTaps()
+        persistPreferences(PrefKey.appGains, PrefKey.appMutes, PrefKey.appRoutes, PrefKey.appEQ)
+    }
+
     public func resetAllAppRoutesToGlobal() {
         savedAppRoutes.removeAll()
         let targetUID = resolvedGlobalMasterUID
@@ -2337,8 +2517,8 @@ public final class DropletAudioEngine {
             || app.isMuted
             || isGlobalMuted
             || app.routedDeviceUID != nil
-            || (isGraphicEQEnabled && effectiveMaster.isEnabled && !effectiveMaster.isFlat(for: equalizerMode))
-            || (isGraphicEQEnabled && app.eq.isEnabled && !app.eq.isFlat(for: equalizerMode))
+            || ((isGraphicEQEnabled || isCustomEQEnabled) && effectiveMaster.isEnabled && !effectiveMaster.isFlat(for: equalizerMode))
+            || ((isGraphicEQEnabled || isCustomEQEnabled) && app.eq.isEnabled && !app.eq.isFlat(for: equalizerMode))
             || activeAutoEQProfile(for: targetUID) != nil
             || (deviceBoostMultipliers[targetUID] ?? 1.0) > 1.005
     }
@@ -3012,7 +3192,7 @@ public final class DropletAudioEngine {
             let gain = prior?.gain ?? savedAppGains[persistenceID] ?? 1.0
             let muted = prior?.isMuted ?? savedAppMutes[persistenceID] ?? false
             let route = prior?.routedDeviceUID ?? savedAppRoutes[persistenceID]
-            let eq = prior?.eq ?? savedAppEQ[persistenceID] ?? defaultEQPreset.eq
+            let eq = prior?.eq ?? savedAppEQ[persistenceID] ?? (isGraphicEQEnabled ? defaultEQPreset.eq : .flat)
 
             let app = DropletAudioApp(
                 id: pid,
@@ -3868,8 +4048,16 @@ public final class DropletAudioEngine {
         showPersistentMuteBesideNotch = prefs.value(forKey: PrefKey.liveActivityPersistentMute, default: true)
         sliderBarAnimationSpeed = prefs.value(forKey: PrefKey.sliderBarAnimationSpeed, default: .human)
         equalizerMode = prefs.value(forKey: PrefKey.equalizerMode, default: .basic)
+        eqExperienceTier = prefs.value(
+            forKey: PrefKey.eqExperienceTier,
+            default: equalizerMode == .basic ? .basic : .conductor
+        )
         equalizerAppearance = prefs.value(forKey: PrefKey.equalizerAppearance, default: .liveWaveform)
-        isGraphicEQEnabled = prefs.value(forKey: PrefKey.graphicEQEnabled, default: true)
+        let restoredGraphic = prefs.value(forKey: PrefKey.graphicEQEnabled, default: true)
+        let restoredCustom = prefs.value(forKey: PrefKey.customEQEnabled, default: false)
+        isGraphicEQEnabled = restoredGraphic
+        isCustomEQEnabled = restoredGraphic ? false : restoredCustom
+        lastActiveEQMode = isCustomEQEnabled ? .custom : .graphic
         autoEQSelections = prefs.value(forKey: PrefKey.autoEQSelections, default: [:])
         autoEQPreampEnabled = prefs.value(forKey: PrefKey.autoEQPreampEnabled, default: true)
         let storedProfiles: [String: DropletAutoEQProfile] = prefs.value(forKey: PrefKey.autoEQProfiles, default: [:])
@@ -3968,8 +4156,12 @@ public final class DropletAudioEngine {
                 prefs.setValue(customEQPresets, forKey: PrefKey.customEQPresets)
             case PrefKey.equalizerMode:
                 prefs.setValue(equalizerMode, forKey: PrefKey.equalizerMode)
+            case PrefKey.eqExperienceTier:
+                prefs.setValue(eqExperienceTier, forKey: PrefKey.eqExperienceTier)
             case PrefKey.graphicEQEnabled:
                 prefs.setValue(isGraphicEQEnabled, forKey: PrefKey.graphicEQEnabled)
+            case PrefKey.customEQEnabled:
+                prefs.setValue(isCustomEQEnabled, forKey: PrefKey.customEQEnabled)
             case PrefKey.equalizerAppearance:
                 prefs.setValue(equalizerAppearance, forKey: PrefKey.equalizerAppearance)
             default:
@@ -4060,7 +4252,7 @@ public final class DropletAudioEngine {
         let request = DropletHUDRequest(
             id: "aac.focused-app-volume",
             duration: 1.6,
-            priority: .high,
+            priority: .high, // droppykit-lint: allow hud-priority: direct response to focused-app volume shortcut
             accessibilityLabel: "\(app.name) volume \(percent) percent",
             isExpanded: true,
             expandedContentHeight: 36
@@ -4139,7 +4331,7 @@ public final class DropletAudioEngine {
                 let request = DropletHUDRequest(
                     id: "aac.audio-state",
                     duration: 1.4,
-                    priority: .high,
+                    priority: .high, // droppykit-lint: allow hud-priority: direct response to user audio shortcut or button
                     accessibilityLabel: accessibilityLabel
                 ) {
                     AudioHUDLeadingWing(engine: engineRef)
@@ -4154,7 +4346,7 @@ public final class DropletAudioEngine {
             let request = DropletHUDRequest(
                 id: "aac.audio-state",
                 duration: 1.9,
-                priority: .high,
+                priority: .high, // droppykit-lint: allow hud-priority: direct response to user audio shortcut or button
                 accessibilityLabel: accessibilityLabel,
                 isExpanded: true,
                 expandedContentHeight: DroppyLiveActivityMetrics.cardContentHeight

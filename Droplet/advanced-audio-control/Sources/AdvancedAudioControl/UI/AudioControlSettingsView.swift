@@ -75,32 +75,6 @@ struct AudioControlSettingsPane: View {
 
     var body: some View {
         DropletSettingsPane {
-            // Sub-page navigation rows matching Droppy's native Settings design
-            DropletSettingsSection {
-                settingsSectionHeader("Settings")
-            } content: {
-                DropletSettingsCard {
-                    DropletSettingsPageLink(
-                        "Preferred devices",
-                        subtitle: "Set automatic priority when audio devices connect",
-                        page: AudioControlSettingsPageID.preferredDevices,
-                        icon: DropletSettingsIconLoader.image(named: "PreferredDevices")
-                    )
-                    DropletSettingsPageLink(
-                        "Equalizer & Boost",
-                        subtitle: "Configure 200% boost, 3-band or 10-band EQ, and appearance",
-                        page: AudioControlSettingsPageID.equalizerBoost,
-                        icon: DropletSettingsIconLoader.image(named: "EqualizerBoost")
-                    )
-                    DropletSettingsPageLink(
-                        "Live Activity",
-                        subtitle: "Compact or expanded notch feedback for mute and boost",
-                        page: AudioControlSettingsPageID.liveActivity,
-                        icon: DropletSettingsIconLoader.image(named: "LiveActivity")
-                    )
-                }
-            }
-
             DropletSettingsSection {
                 settingsSectionHeader("Global Master")
             } content: {
@@ -133,6 +107,16 @@ struct AudioControlSettingsPane: View {
                         .controlSize(.small)
                     }
                     DropletControlRow(
+                        title: "Reset all app overrides",
+                        infoTip: "Reset all per-app volume (100%), mute, output routing (Global Master), and EQ overrides."
+                    ) {
+                        Button("Reset all apps") {
+                            engine.resetAllAppOverrides()
+                        }
+                        .controlSize(.small)
+                        .disabled(!engine.hasAnyAppOverrides)
+                    }
+                    DropletControlRow(
                         title: "Reset microphone overrides",
                         infoTip: "Return all applications to follow the default microphone."
                     ) {
@@ -146,13 +130,61 @@ struct AudioControlSettingsPane: View {
             }
 
             DropletSettingsSection {
-                settingsSectionHeader("Audio engine")
+                settingsSectionHeader("Devices")
             } content: {
                 DropletSettingsCard {
+                    DropletSettingsPageLink(
+                        "Preferred devices",
+                        subtitle: "Set automatic priority when audio devices connect",
+                        page: AudioControlSettingsPageID.preferredDevices,
+                        icon: DropletSettingsIconLoader.image(named: "PreferredDevices")
+                    )
+                }
+            }
+
+            DropletSettingsSection {
+                settingsSectionHeader("Equalizer")
+            } content: {
+                DropletSettingsCard {
+                    DropletSettingsPageLink(
+                        "Equalizer",
+                        subtitle: "Basic, Conductor & Maestro EQ tiers, AutoEQ, and saved presets",
+                        page: AudioControlSettingsPageID.equalizerBoost,
+                        icon: DropletSettingsIconLoader.image(named: "EqualizerBoost")
+                    )
                     DropletToggleRow(
                         title: "Boost Mode (0–200%)",
                         subtitle: "Extends slider range to 200% with soft-knee clipping protection and a 100% midpoint marker.",
                         isOn: $engine.isBoostMode
+                    )
+                    DropletToggleRow(
+                        title: "Soft-knee clipping limiter",
+                        subtitle: "Smoothly compresses peaks above -0.5 dBFS to keep boosted audio clean without harsh digital distortion.",
+                        isOn: $engine.softLimiterEnabled
+                    )
+                    DropletToggleRow(
+                        title: "Allow Boost on app volume shortcuts",
+                        subtitle: "When enabled, pressing Increase Focused App Volume at 100% automatically enables Boost Mode and steps up to 200%.",
+                        isOn: $engine.allowBoostOnFocusedAppVolumeShortcut
+                    )
+                }
+            }
+
+            DropletSettingsSection {
+                settingsSectionHeader("Interface & controls")
+            } content: {
+                DropletSettingsCard {
+                    DropletSettingsPageLink(
+                        "Live Activity",
+                        subtitle: "Compact or expanded notch feedback for mute and boost",
+                        page: AudioControlSettingsPageID.liveActivity,
+                        icon: DropletSettingsIconLoader.image(named: "LiveActivity")
+                    )
+                    DropletSettingsPageLink(
+                        "Live waveform",
+                        subtitle: "Calibrate the cosmetic 52-bar FFT spectrum visualizer",
+                        page: AudioControlSettingsPageID.liveWaveform,
+                        icon: DropletSettingsIconLoader.image(named: "EqualizerBoost")
                     )
                     DropletControlRow(
                         title: "Animation speed",
@@ -194,6 +226,33 @@ struct AudioControlSettingsPane: View {
                         }
                         .controlSize(.small)
                     }
+                    DropletControlRow(
+                        title: "Appearance",
+                        infoTip: "Choose between native vertical Liquid Glass sliders or the interactive live spectrum waveform."
+                    ) {
+                        HStack(spacing: 8) {
+                            EqualizerAppearancePickerTile(
+                                appearance: .slider,
+                                mode: engine.equalizerMode,
+                                isSelected: engine.equalizerAppearance == .slider,
+                                onSelect: {
+                                    withAnimation(DroppyAnimation.state) {
+                                        engine.equalizerAppearance = .slider
+                                    }
+                                }
+                            )
+                            EqualizerAppearancePickerTile(
+                                appearance: .liveWaveform,
+                                mode: engine.equalizerMode,
+                                isSelected: engine.equalizerAppearance == .liveWaveform,
+                                onSelect: {
+                                    withAnimation(DroppyAnimation.state) {
+                                        engine.equalizerAppearance = .liveWaveform
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -208,7 +267,10 @@ struct AudioControlSettingsPane: View {
 enum AudioControlSettingsPageID {
     static let preferredDevices = "preferred-devices"
     static let equalizerBoost = "equalizer-boost"
+    static let autoEQ = "auto-eq"
+    static let customEQPresets = "custom-eq-presets"
     static let liveActivity = "live-activity"
+    static let liveWaveform = "live-waveform"
 }
 
 // MARK: - Sub-Page 1: Preferred Devices (Settings Only)
@@ -498,17 +560,19 @@ private struct PriorityListDropDelegate: DropDelegate {
 
 // MARK: - Sub-Page 2: Preferred Devices (Settings Only)
 
-// MARK: - AutoEQ Headphone Correction Settings Section
+// MARK: - Sub-Page: AutoEQ Headphone Correction
 
-private struct AutoEQSettingsSection: View {
-    let engine: DropletAudioEngine
+struct AutoEQSettingsPage: View {
+    @Bindable var engine: DropletAudioEngine
     @State private var selectedDeviceUID: String = ""
     @State private var searchQuery: String = ""
-    @State private var isFetchingProfile: Bool = false
+    @State private var isFetchingProfileID: String? = nil
     @State private var showingImporter: Bool = false
     @State private var showCustomCreator: Bool = false
     @State private var customName: String = ""
     @State private var customParametricText: String = "Preamp: -4.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 3.0 dB Q 1.0"
+
+    private static let noPresetOptionID = "__none__"
 
     private var targetDeviceUID: String {
         if !selectedDeviceUID.isEmpty,
@@ -525,6 +589,43 @@ private struct AutoEQSettingsSection: View {
         return engine.selectedAutoEQProfile(for: targetDeviceUID)
     }
 
+    private var isDeviceAutoEQActive: Bool {
+        guard !targetDeviceUID.isEmpty else { return false }
+        return engine.isAutoEQEnabled(for: targetDeviceUID)
+    }
+
+    private var autoEQActivationBinding: Binding<Bool> {
+        Binding(
+            get: { isDeviceAutoEQActive },
+            set: { enabled in
+                guard !targetDeviceUID.isEmpty, currentProfile != nil else { return }
+                withAnimation(DroppyAnimation.state) {
+                    engine.setAutoEQEnabled(enabled, forDeviceUID: targetDeviceUID)
+                }
+            }
+        )
+    }
+
+    private var devicePresetSelectionBinding: Binding<String> {
+        Binding(
+            get: { currentProfile?.id ?? Self.noPresetOptionID },
+            set: { nextID in
+                guard !targetDeviceUID.isEmpty else { return }
+                if nextID == Self.noPresetOptionID {
+                    engine.clearAutoEQ(forDeviceUID: targetDeviceUID)
+                } else if let profile = engine.autoEQCatalogService.profile(forID: nextID) {
+                    engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
+                }
+            }
+        )
+    }
+
+    private var savedProfilesSorted: [DropletAutoEQProfile] {
+        engine.autoEQCatalogService.savedProfiles.values
+            .filter { $0.id != "__live_preview__" }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     private var matchingEntries: [DropletAutoEQCatalogEntry] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
@@ -534,157 +635,338 @@ private struct AutoEQSettingsSection: View {
                 let haystack = "\(entry.name) \(entry.measuredBy)".lowercased()
                 return terms.allSatisfy { haystack.contains($0) }
             }
-            .prefix(8)
+            .prefix(30)
             .map { $0 }
     }
 
     var body: some View {
-        DropletSettingsSection {
-            settingsSectionHeader("AutoEQ headphone correction")
-        } content: {
-            DropletSettingsCard {
-                if !engine.outputDevices.isEmpty {
-                    DropletControlRow(
-                        title: "Output device",
-                        infoTip: "Each output device can store its own AutoEQ headphone correction profile."
-                    ) {
-                        let binding = Binding<String>(
-                            get: { targetDeviceUID },
-                            set: { selectedDeviceUID = $0 }
-                        )
-                        DropletLiquidMenuPicker(
-                            "Output device",
-                            selection: binding,
-                            options: engine.outputDevices.map {
-                                SettingsPickerOption(id: $0.uid, title: $0.name, icon: "speaker.wave.2.fill")
-                            }
-                        )
-                    }
-                }
-
-                if let profile = currentProfile {
+        DropletSettingsPage {
+            DropletSettingsSection {
+                settingsSectionHeader("AutoEQ headphone correction")
+            } content: {
+                DropletSettingsCard {
                     DropletToggleRow(
-                        title: "Enable AutoEQ (\(profile.name))",
-                        subtitle: profile.measuredBy.map { "Measured by \($0) · \(profile.filters.count) filters" }
-                            ?? "\(profile.filters.count) parametric filters",
-                        isOn: Binding(
-                            get: { engine.isAutoEQEnabled(for: targetDeviceUID) },
-                            set: { enabled in
-                                if enabled != engine.isAutoEQEnabled(for: targetDeviceUID) {
-                                    engine.toggleAutoEQ(forDeviceUID: targetDeviceUID)
+                        title: "AutoEQ Headphone Correction",
+                        subtitle: currentProfile == nil
+                            ? "Select or apply a preset below to enable AutoEQ."
+                            : "Apply headphone-specific parametric correction for the selected output device.",
+                        isOn: autoEQActivationBinding
+                    )
+                    .disabled(currentProfile == nil)
+
+                    if !engine.outputDevices.isEmpty {
+                        DropletControlRow(
+                            title: "Output device",
+                            infoTip: "Each output device can store its own AutoEQ preset or be set to None."
+                        ) {
+                            let binding = Binding<String>(
+                                get: { targetDeviceUID },
+                                set: { nextUID in
+                                    selectedDeviceUID = nextUID
                                 }
-                            }
+                            )
+                            DropletLiquidMenuPicker(
+                                "Output device",
+                                selection: binding,
+                                options: engine.outputDevices.map {
+                                    SettingsPickerOption(id: $0.uid, title: $0.name, icon: $0.symbolName)
+                                }
+                            )
+                        }
+
+                        DropletControlRow(
+                            title: "Device preset",
+                            infoTip: "Choose a saved AutoEQ preset for this device, or select None to leave this device uncorrected."
+                        ) {
+                            DropletLiquidMenuPicker(
+                                "Device preset",
+                                selection: devicePresetSelectionBinding,
+                                options: [
+                                    SettingsPickerOption(
+                                        id: Self.noPresetOptionID,
+                                        title: "None (No preset)",
+                                        icon: "minus.circle"
+                                    )
+                                ] + savedProfilesSorted.map {
+                                    SettingsPickerOption(
+                                        id: $0.id,
+                                        title: $0.name,
+                                        icon: "headphones"
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    DropletToggleRow(
+                        title: "Apply profile preamp",
+                        subtitle: "Reduces gain before EQ to prevent clipping. Turn off to rely on the soft limiter.",
+                        isOn: Binding(
+                            get: { engine.autoEQPreampEnabled },
+                            set: { engine.setAutoEQPreampEnabled($0) }
                         )
                     )
 
-                    DropletControlRow(title: "Remove AutoEQ profile") {
-                        Button("Clear") {
-                            engine.clearAutoEQ(forDeviceUID: targetDeviceUID)
-                        }
-                        .controlSize(.small)
-                    }
-                }
-
-                DropletToggleRow(
-                    title: "Apply profile preamp",
-                    subtitle: "Reduces gain before EQ to prevent clipping. Turn off to rely on the soft limiter.",
-                    isOn: Binding(
-                        get: { engine.autoEQPreampEnabled },
-                        set: { engine.setAutoEQPreampEnabled($0) }
-                    )
-                )
-
-                DropletControlRow(
-                    title: "Search AutoEQ catalog",
-                    infoTip: "Fetches ParametricEQ profiles directly from the AutoEQ repository."
-                ) {
-                    HStack(spacing: 6) {
-                        TextField("", text: $searchQuery, prompt: Text("e.g. Sennheiser HD 600"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 170)
-
-                        if engine.autoEQCatalogService.catalogState == .idle {
-                            Button("Load") {
-                                Task {
-                                    await engine.autoEQCatalogService.loadCatalogIfNeeded()
-                                }
-                            }
-                            .controlSize(.small)
-                        } else if engine.autoEQCatalogService.catalogState == .loading || isFetchingProfile {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-
-                        Button("Import .txt") {
-                            showingImporter = true
-                        }
-                        .controlSize(.small)
-
-                        Button(showCustomCreator ? "Cancel" : "Create") {
-                            showCustomCreator.toggle()
-                        }
-                        .controlSize(.small)
-                    }
-                }
-
-                if showCustomCreator {
-                    DropletControlRow(title: "Custom AutoEQ name") {
-                        TextField("", text: $customName, prompt: Text("My Headphones"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 200)
-                    }
-
-                    DropletStackedRow(
-                        title: "ParametricEQ filters",
-                        infoTip: "Paste EqualizerAPO filter lines (Preamp, PK/LS/HS)."
-                    ) {
-                        VStack(alignment: .trailing, spacing: 6) {
-                            TextEditor(text: $customParametricText)
-                                .font(.system(size: 11, design: .monospaced))
-                                .frame(height: 68)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
-                                )
-                            Button("Save & Apply") {
-                                guard !targetDeviceUID.isEmpty else { return }
-                                if engine.createCustomAutoEQProfile(
-                                    name: customName,
-                                    parametricText: customParametricText,
-                                    forDeviceUID: targetDeviceUID
-                                ) {
-                                    customName = ""
-                                    showCustomCreator = false
-                                }
-                            }
-                            .controlSize(.small)
-                            .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                }
-
-                ForEach(matchingEntries) { entry in
-                    DropletControlRow(
-                        title: "\(entry.name) (\(entry.measuredBy))"
-                    ) {
-                        Button("Apply") {
-                            guard !targetDeviceUID.isEmpty else { return }
-                            isFetchingProfile = true
-                            Task {
-                                if let profile = await engine.autoEQCatalogService.fetchProfile(for: entry) {
-                                    engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
-                                    searchQuery = ""
-                                }
-                                isFetchingProfile = false
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(isFetchingProfile)
+                    if engine.shouldShowAutoEQCombineWarning(for: targetDeviceUID) {
+                        autoEQCombineWarningRow(isCustomEQActive: engine.isCustomEQEnabled)
                     }
                 }
             }
+
+            DropletSettingsSection {
+                settingsSectionHeader("Saved AutoEQ presets")
+            } content: {
+                DropletSettingsCard {
+                    if savedProfilesSorted.isEmpty {
+                        DropletControlRow(
+                            title: "No saved presets yet",
+                            infoTip: "Search the AutoEQ catalog, import a ParametricEQ .txt file, or create a custom profile below."
+                        ) {
+                            DropletValuePill(text: "Empty")
+                        }
+                    } else {
+                        ForEach(savedProfilesSorted) { profile in
+                            let isAssigned = currentProfile?.id == profile.id
+                            DropletControlRow(
+                                title: profile.name,
+                                infoTip: profile.measuredBy.map { "Measured by \($0) · \(profile.filters.count) filters" }
+                                    ?? "\(profile.filters.count) parametric filters"
+                            ) {
+                                HStack(spacing: 6) {
+                                    if isAssigned {
+                                        Button("Active") {
+                                            if !targetDeviceUID.isEmpty {
+                                                engine.clearAutoEQ(forDeviceUID: targetDeviceUID)
+                                            }
+                                        }
+                                        .controlSize(.small)
+                                        .dropletSettingsButton(prominent: true)
+                                        .help("Click to unassign from this device")
+                                    } else {
+                                        Button("Apply") {
+                                            guard !targetDeviceUID.isEmpty else { return }
+                                            engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(targetDeviceUID.isEmpty)
+                                    }
+
+                                    Button("Delete") {
+                                        engine.deleteSavedAutoEQProfile(id: profile.id)
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            DropletSettingsSection {
+                settingsSectionHeader("AutoEQ catalog")
+            } content: {
+                DropletSettingsCard {
+                    DropletStackedRow(
+                        title: "Search AutoEQ catalog",
+                        infoTip: "Search thousands of headphone and IEM ParametricEQ profiles from the AutoEQ repository."
+                    ) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                TextField("", text: $searchQuery, prompt: Text("Search headphones or IEMs (e.g. HD 600, AirPods Max)..."))
+                                    .labelsHidden()
+                                    .textFieldStyle(.roundedBorder)
+
+                                if !searchQuery.isEmpty {
+                                    Button {
+                                        searchQuery = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                Button("Import .txt") {
+                                    showingImporter = true
+                                }
+                                .controlSize(.small)
+
+                                Button(showCustomCreator ? "Cancel" : "Create") {
+                                    showCustomCreator.toggle()
+                                }
+                                .controlSize(.small)
+                            }
+
+                            HStack(spacing: 8) {
+                                switch engine.autoEQCatalogService.catalogState {
+                                case .idle:
+                                    Button("Load catalog") {
+                                        Task {
+                                            await engine.autoEQCatalogService.loadCatalogIfNeeded()
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                case .loading:
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Loading AutoEQ catalog…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                case .loaded:
+                                    let count = engine.autoEQCatalogService.catalog.count
+                                    if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Text("\(count) profiles available — type to search")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text("\(matchingEntries.count) match\(matchingEntries.count == 1 ? "" : "es")\(matchingEntries.count == 30 ? " (showing top 30)" : "")")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                case .error(let message):
+                                    Text(message)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                    Button("Retry") {
+                                        Task {
+                                            await engine.autoEQCatalogService.refreshCatalogFromGitHub()
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            if !matchingEntries.isEmpty {
+                                ScrollView {
+                                    LazyVStack(spacing: 0) {
+                                        ForEach(matchingEntries) { entry in
+                                            let isAlreadySaved = engine.autoEQCatalogService.profile(forID: entry.id) != nil
+                                            let isFetching = isFetchingProfileID == entry.id
+                                            HStack(spacing: 8) {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(entry.name)
+                                                        .font(.system(size: 12.5, weight: .medium))
+                                                        .lineLimit(1)
+                                                    Text(entry.measuredBy)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Spacer(minLength: 8)
+
+                                                if isFetching {
+                                                    ProgressView()
+                                                        .controlSize(.small)
+                                                } else {
+                                                    Button(isAlreadySaved ? "Saved" : "Save") {
+                                                        isFetchingProfileID = entry.id
+                                                        Task {
+                                                            if let profile = await engine.autoEQCatalogService.fetchProfile(for: entry) {
+                                                                engine.saveAutoEQProfile(profile)
+                                                            }
+                                                            isFetchingProfileID = nil
+                                                        }
+                                                    }
+                                                    .controlSize(.small)
+                                                    .disabled(isAlreadySaved || isFetchingProfileID != nil)
+
+                                                    Button("Save & Apply") {
+                                                        guard !targetDeviceUID.isEmpty else { return }
+                                                        isFetchingProfileID = entry.id
+                                                        Task {
+                                                            if let profile = await engine.autoEQCatalogService.fetchProfile(for: entry) {
+                                                                engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
+                                                            }
+                                                            isFetchingProfileID = nil
+                                                        }
+                                                    }
+                                                    .controlSize(.small)
+                                                    .disabled(targetDeviceUID.isEmpty || isFetchingProfileID != nil)
+                                                }
+                                            }
+                                            .padding(.vertical, 6)
+                                            .padding(.horizontal, 8)
+
+                                            if entry.id != matchingEntries.last?.id {
+                                                Divider()
+                                            }
+                                        }
+                                    }
+                                }
+                                .frame(maxHeight: 230)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.primary.opacity(0.035))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+
+                    if showCustomCreator {
+                        DropletControlRow(title: "Custom AutoEQ name") {
+                            TextField("", text: $customName, prompt: Text("My Headphones"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 200)
+                        }
+
+                        DropletStackedRow(
+                            title: "ParametricEQ filters",
+                            infoTip: "Paste EqualizerAPO filter lines (Preamp, PK/LS/HS)."
+                        ) {
+                            VStack(alignment: .trailing, spacing: 6) {
+                                TextEditor(text: $customParametricText)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .frame(height: 68)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
+                                    )
+                                HStack(spacing: 6) {
+                                    Button("Save") {
+                                        let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if let parsed = DropletAutoEQParser.parse(
+                                            text: customParametricText,
+                                            name: trimmed,
+                                            source: .imported
+                                        ) {
+                                            engine.saveAutoEQProfile(parsed)
+                                            customName = ""
+                                            showCustomCreator = false
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                                    Button("Save & Apply") {
+                                        guard !targetDeviceUID.isEmpty else { return }
+                                        if engine.createCustomAutoEQProfile(
+                                            name: customName,
+                                            parametricText: customParametricText,
+                                            forDeviceUID: targetDeviceUID
+                                        ) {
+                                            customName = ""
+                                            showCustomCreator = false
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || targetDeviceUID.isEmpty)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            engine.beginObservingSurface()
+            engine.refreshAllDevices(triggerPreferredSwitch: false)
+        }
+        .onDisappear {
+            engine.endObservingSurface()
         }
         .task {
             await engine.autoEQCatalogService.loadCatalogIfNeeded()
@@ -694,27 +976,21 @@ private struct AutoEQSettingsSection: View {
             allowedContentTypes: [.plainText],
             allowsMultipleSelection: false
         ) { result in
-            if case .success(let urls) = result, let url = urls.first, !targetDeviceUID.isEmpty,
+            if case .success(let urls) = result, let url = urls.first,
                let profile = engine.autoEQCatalogService.importProfile(from: url) {
-                engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
+                engine.saveAutoEQProfile(profile)
+                if !targetDeviceUID.isEmpty {
+                    engine.selectAutoEQProfile(profile, forDeviceUID: targetDeviceUID)
+                }
             }
         }
     }
 }
 
-// MARK: - Saved Custom EQ Presets Settings Section (3-Level Editor)
-
-private enum PresetCustomizationLevel: String, CaseIterable, Identifiable {
-    case threeBand = "Level 1 · 3-Band"
-    case tenBand = "Level 2 · 10-Band"
-    case parametric = "Level 3 · Parametric"
-
-    var id: String { rawValue }
-}
+// MARK: - Saved Custom EQ Presets Settings Section (Unified Tier Editor)
 
 private struct SavedEQPresetsSettingsSection: View {
     let engine: DropletAudioEngine
-    @State private var level: PresetCustomizationLevel = .threeBand
     @State private var presetName: String = ""
 
     // Level 1: 3-Band
@@ -745,52 +1021,49 @@ private struct SavedEQPresetsSettingsSection: View {
             : engine.resolvedGlobalMasterUID
     }
 
+    private var nextDefaultPresetName: String {
+        let existingNames = Set(
+            engine.customEQPresets.map { $0.name.lowercased() }
+            + engine.autoEQCatalogService.savedProfiles.values.map { $0.name.lowercased() }
+        )
+        var index = 1
+        while existingNames.contains("custom preset \(index)") {
+            index += 1
+        }
+        return "Custom Preset \(index)"
+    }
+
     var body: some View {
         DropletSettingsSection {
-            settingsSectionHeader("Saved EQ presets")
+            settingsSectionHeader("Custom EQ presets (\(engine.eqExperienceTier.rawValue))")
         } content: {
             DropletSettingsCard {
                 DropletControlRow(
-                    title: "Customization level",
-                    infoTip: "Level 1: 3-Band · Level 2: 10-Band + Preamp · Level 3: Interactive Parametric Curve synced with EqualizerAPO text."
-                ) {
-                    Picker("Customization level", selection: $level) {
-                        ForEach(PresetCustomizationLevel.allCases) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                    .labelsHidden()
-                    .droppyNativeSegmentedPickerStyle(size: .header)
-                    .fixedSize()
-                }
-
-                DropletControlRow(
                     title: "Preset name",
-                    infoTip: "Saved presets are stored in Droppy preferences and persist across updates."
+                    infoTip: "Saved presets are stored in Droppy preferences and persist across updates. Leave blank to auto-name."
                 ) {
                     HStack(spacing: 6) {
-                        TextField("", text: $presetName, prompt: Text("Preset name"))
+                        TextField("", text: $presetName, prompt: Text(nextDefaultPresetName))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 155)
 
-                        if level != .parametric {
+                        if engine.eqExperienceTier != .maestro {
                             Button("From Master") {
                                 loadFromMaster()
                             }
                             .controlSize(.small)
                         }
 
-                        Button(level == .parametric ? "Save & Apply" : "Save") {
+                        Button(engine.eqExperienceTier == .maestro ? "Save & Apply" : "Save") {
                             saveCurrentDraft()
                         }
                         .controlSize(.small)
-                        .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
 
-                switch level {
-                case .threeBand:
+                switch engine.eqExperienceTier {
+                case .basic:
                     DropletSliderRow(
                         title: "Low",
                         value: String(format: "%+.1f dB", draftLowDB),
@@ -813,15 +1086,15 @@ private struct SavedEQPresetsSettingsSection: View {
                         step: 0.5
                     )
 
-                case .tenBand:
+                case .conductor:
                     DropletToggleRow(
-                        title: "Live preview on Master",
+                        title: "Live test while editing",
                         subtitle: "Hear 10-band and preamp changes immediately while dragging sliders.",
                         isOn: $livePreviewTenBand
                     )
 
                     DropletStackedRow(
-                        title: "10-Band graphic equalizer",
+                        title: "Conductor 10-band equalizer",
                         infoTip: "Preamp (-12 to +12 dB) + 10 ISO bands (32 Hz to 16 kHz)."
                     ) {
                         TenBandSettingsEditor(
@@ -850,12 +1123,19 @@ private struct SavedEQPresetsSettingsSection: View {
                         )
                     }
 
-                case .parametric:
+                case .maestro:
                     DropletToggleRow(
-                        title: "Live preview on output device",
+                        title: "Live test while editing",
                         subtitle: "Applies the parametric curve to the active output device while editing.",
                         isOn: $livePreviewParametric
                     )
+                    .onChange(of: livePreviewParametric) { _, isOn in
+                        if isOn {
+                            previewParametricIfNeeded()
+                        } else if !targetOutputUID.isEmpty {
+                            engine.clearLivePreviewAutoEQ(forDeviceUID: targetOutputUID)
+                        }
+                    }
 
                     DropletSliderRow(
                         title: "Preamp",
@@ -873,10 +1153,11 @@ private struct SavedEQPresetsSettingsSection: View {
                     )
 
                     DropletStackedRow(
-                        title: "Frequency response curve (20 Hz – 20 kHz)",
-                        infoTip: "Drag control points to adjust frequency and gain. Syncs two-way with EqualizerAPO ParametricEQ.txt below."
+                        title: "Maestro parametric curve (20 Hz – 20 kHz)",
+                        infoTip: "Drag control points over the live FFT spectrum to adjust frequency and gain. Syncs two-way with EqualizerAPO ParametricEQ.txt below."
                     ) {
                         ParametricCurveSettingsEditor(
+                            engine: engine,
                             filters: $draftParametricFilters,
                             selectedIndex: $selectedFilterIndex,
                             onChange: {
@@ -967,6 +1248,11 @@ private struct SavedEQPresetsSettingsSection: View {
                 syncTextFromParametricFilters()
             }
         }
+        .onDisappear {
+            if !targetOutputUID.isEmpty {
+                engine.clearLivePreviewAutoEQ(forDeviceUID: targetOutputUID)
+            }
+        }
         .fileImporter(
             isPresented: $showingParametricImporter,
             allowedContentTypes: [.plainText],
@@ -997,32 +1283,32 @@ private struct SavedEQPresetsSettingsSection: View {
 
     private func saveCurrentDraft() {
         let trimmed = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        let resolvedName = trimmed.isEmpty ? nextDefaultPresetName : trimmed
 
-        switch level {
-        case .threeBand:
+        switch engine.eqExperienceTier {
+        case .basic:
             let eq = DropletThreeBandEQ(
                 lowDB: draftLowDB,
                 midDB: draftMidDB,
                 highDB: draftHighDB,
                 isEnabled: true
             )
-            engine.saveCustomEQPreset(name: trimmed, eq: eq)
+            engine.saveCustomEQPreset(name: resolvedName, eq: eq)
             presetName = ""
 
-        case .tenBand:
+        case .conductor:
             let eq = DropletThreeBandEQ(
                 bandsDB: draftTenBands,
                 preampDB: draftTenBandPreamp,
                 isEnabled: true
             )
-            engine.saveCustomEQPreset(name: trimmed, eq: eq)
+            engine.saveCustomEQPreset(name: resolvedName, eq: eq)
             presetName = ""
 
-        case .parametric:
+        case .maestro:
             let profile = DropletAutoEQProfile(
-                id: DropletAutoEQParser.slugify(trimmed),
-                name: trimmed,
+                id: DropletAutoEQParser.slugify(resolvedName),
+                name: resolvedName,
                 source: .imported,
                 preampDB: Float(draftParametricPreamp),
                 filters: draftParametricFilters,
@@ -1129,41 +1415,22 @@ private struct TenBandSettingsEditor: View {
                 .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.72))
 
-            GeometryReader { geo in
-                let h = max(geo.size.height, 1)
-                let norm = (value.wrappedValue + 12.0) / 24.0
-                let knobY = h * (1.0 - norm)
-
-                ZStack {
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.16))
-                        .frame(width: 4)
-
-                    Rectangle()
-                        .fill(Color.white.opacity(0.32))
-                        .frame(width: 12, height: 1)
-
-                    Circle()
-                        .fill(accent)
-                        .frame(width: 12, height: 12)
-                        .position(x: geo.size.width * 0.5, y: knobY)
+            NativeLiquidGlassVerticalSlider(
+                value: value.wrappedValue,
+                range: DropletThreeBandEQ.minDB...DropletThreeBandEQ.maxDB,
+                onDragBegan: {},
+                onPreview: { next in
+                    let snapped = (next * 2.0).rounded() / 2.0
+                    value.wrappedValue = snapped
+                    onChange()
+                },
+                onCommit: { final in
+                    let snapped = (final * 2.0).rounded() / 2.0
+                    value.wrappedValue = snapped
+                    onCommit()
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { drag in
-                            let clampedY = min(max(drag.location.y, 0), h)
-                            let ratio = 1.0 - (clampedY / h)
-                            let rawDB = (ratio * 24.0) - 12.0
-                            value.wrappedValue = (rawDB * 2.0).rounded() / 2.0
-                            onChange()
-                        }
-                        .onEnded { _ in
-                            onCommit()
-                        }
-                )
-            }
-            .frame(height: 92)
+            )
+            .frame(width: 22, height: 108)
 
             Text(label)
                 .font(.system(size: 9.5, weight: .medium))
@@ -1175,6 +1442,7 @@ private struct TenBandSettingsEditor: View {
 }
 
 private struct ParametricCurveSettingsEditor: View {
+    let engine: DropletAudioEngine
     @Binding var filters: [DropletAutoEQFilter]
     @Binding var selectedIndex: Int
     let onChange: () -> Void
@@ -1191,6 +1459,20 @@ private struct ParametricCurveSettingsEditor: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.black.opacity(0.88))
+
+                    // Real-time 52-bar FFT spectrum behind the Level 3 parametric curve
+                    DropletLiveWaveformLayerView(
+                        engine: engine,
+                        target: .master,
+                        isPreview: false,
+                        isWidgetVisible: true,
+                        layoutStyle: .settingsPreview(horizontalInset: 10),
+                        onWindowVisibilityChanged: { visible in
+                            engine.setSettingsPreviewVisible(visible)
+                        }
+                    )
+                    .opacity(0.45)
+                    .allowsHitTesting(false)
 
                     Canvas { ctx, canvasSize in
                         drawGrid(in: ctx, size: canvasSize)
@@ -1344,7 +1626,7 @@ private struct ParametricCurveSettingsEditor: View {
         for step in 0...steps {
             let px = CGFloat(step) / CGFloat(steps) * size.width
             let f = freq(forX: px, width: size.width)
-            let db = combinedMagnitudeDB(at: f, coefficients: coeffs, sampleRate: 48_000)
+            let db = DropletAutoEQMath.combinedMagnitudeDB(at: f, coefficients: coeffs, sampleRate: 48_000)
             let py = y(forGain: min(max(db, Self.minDB), Self.maxDB), height: size.height)
             if step == 0 {
                 path.move(to: CGPoint(x: px, y: py))
@@ -1354,123 +1636,104 @@ private struct ParametricCurveSettingsEditor: View {
         }
         ctx.stroke(path, with: .color(.cyan), lineWidth: 2)
     }
-
-    private func combinedMagnitudeDB(at freq: Double, coefficients: [Double], sampleRate: Double) -> Double {
-        let w = 2.0 * .pi * freq / sampleRate
-        let cosW = cos(w)
-        let cos2W = cos(2.0 * w)
-        let sinW = sin(w)
-        let sin2W = sin(2.0 * w)
-
-        var totalDB = 0.0
-        var i = 0
-        while i + 4 < coefficients.count {
-            let b0 = coefficients[i]
-            let b1 = coefficients[i + 1]
-            let b2 = coefficients[i + 2]
-            let a1 = coefficients[i + 3]
-            let a2 = coefficients[i + 4]
-
-            let numRe = b0 + b1 * cosW + b2 * cos2W
-            let numIm = -(b1 * sinW + b2 * sin2W)
-            let denRe = 1.0 + a1 * cosW + a2 * cos2W
-            let denIm = -(a1 * sinW + a2 * sin2W)
-
-            let numMag2 = numRe * numRe + numIm * numIm
-            let denMag2 = max(denRe * denRe + denIm * denIm, 1e-12)
-            totalDB += 10.0 * log10(max(numMag2 / denMag2, 1e-12))
-            i += 5
-        }
-        return totalDB
-    }
 }
 
 // MARK: - Sub-Page 3: Equalizer & Boost
 
-struct EqualizerBoostSettingsPage: View {
-    @Bindable var engine: DropletAudioEngine
-    @State private var didCopyWaveformSettings = false
-    @State private var pasteFeedback: WaveformPasteFeedback? = nil
+@MainActor
+@ViewBuilder
+private func autoEQCombineWarningRow(isCustomEQActive: Bool) -> some View {
+    DropletControlRow(
+        title: isCustomEQActive ? "AutoEQ + Custom EQ (Basic) active" : "AutoEQ + Default EQ active",
+        infoTip: "Combining a non-flat EQ curve with AutoEQ colors the Harman target and can push peaks into the soft limiter."
+    ) {
+        DropletValuePill(text: "May color Harman target")
+    }
+}
 
-    private enum WaveformPasteFeedback: Equatable {
-        case pasted
-        case unrecognised
+struct CustomEQPresetsSettingsPage: View {
+    @Bindable var engine: DropletAudioEngine
+
+    private var activeOutputUID: String {
+        engine.resolvedGlobalMasterUID.isEmpty
+            ? (engine.outputDevices.first?.uid ?? "")
+            : engine.resolvedGlobalMasterUID
     }
 
     var body: some View {
         DropletSettingsPage {
             DropletSettingsSection {
-                settingsSectionHeader("Boost Mode")
+                settingsSectionHeader("Custom EQ")
             } content: {
                 DropletSettingsCard {
                     DropletToggleRow(
-                        title: "Enable 200% Boost Mode",
-                        subtitle: "Extends slider range from 0–100% to 0–200%, repositioned proportionally around a crisp 100% midpoint line with amber boosted accents.",
-                        isOn: $engine.isBoostMode
+                        title: "Custom EQ",
+                        subtitle: "Enable custom 3-band, 10-band, and parametric EQ curves.",
+                        isOn: $engine.isCustomEQEnabled
                     )
-                    DropletToggleRow(
-                        title: "Soft-knee clipping limiter",
-                        subtitle: "Smoothly compresses peaks above -0.5 dBFS to keep boosted audio clean without harsh digital distortion.",
-                        isOn: $engine.softLimiterEnabled
-                    )
-                    DropletToggleRow(
-                        title: "Allow Boost on app volume shortcuts",
-                        subtitle: "When enabled, pressing Increase Focused App Volume at 100% automatically enables Boost Mode and steps up to 200%. Decreasing volume never disables Boost Mode.",
-                        isOn: $engine.allowBoostOnFocusedAppVolumeShortcut
-                    )
+
+                    DropletControlRow(
+                        title: "EQ tier",
+                        infoTip: "Basic (3-Band) · Conductor (10-Band) · Maestro (Parametric Curve + Live FFT)."
+                    ) {
+                        Picker("EQ tier", selection: $engine.eqExperienceTier) {
+                            ForEach(DropletAudioEngine.EQExperienceTier.allCases) { tier in
+                                Text(tier.rawValue).tag(tier)
+                            }
+                        }
+                        .labelsHidden()
+                        .droppyNativeSegmentedPickerStyle(size: .header)
+                        .fixedSize()
+                    }
+
+                    if engine.shouldShowAutoEQCombineWarning(for: activeOutputUID) {
+                        autoEQCombineWarningRow(isCustomEQActive: engine.isCustomEQEnabled)
+                    }
                 }
             }
 
+            if engine.isCustomEQEnabled {
+                SavedEQPresetsSettingsSection(engine: engine)
+            }
+        }
+        .onChange(of: engine.isCustomEQEnabled) { _, isEnabled in
+            if !isEnabled, !activeOutputUID.isEmpty {
+                engine.clearLivePreviewAutoEQ(forDeviceUID: activeOutputUID)
+            }
+        }
+        .onAppear {
+            engine.beginObservingSurface()
+            engine.refreshAllDevices(triggerPreferredSwitch: false)
+        }
+        .onDisappear {
+            if !activeOutputUID.isEmpty {
+                engine.clearLivePreviewAutoEQ(forDeviceUID: activeOutputUID)
+            }
+            engine.endObservingSurface()
+        }
+    }
+}
+
+struct EqualizerBoostSettingsPage: View {
+    @Bindable var engine: DropletAudioEngine
+
+    private var activeOutputUID: String {
+        engine.resolvedGlobalMasterUID.isEmpty
+            ? (engine.outputDevices.first?.uid ?? "")
+            : engine.resolvedGlobalMasterUID
+    }
+
+    var body: some View {
+        DropletSettingsPage {
             DropletSettingsSection {
                 settingsSectionHeader("Equalizer")
             } content: {
                 DropletSettingsCard {
                     DropletToggleRow(
-                        title: "Enable EQ & presets",
-                        subtitle: "Apply Master and app EQ presets (combines with AutoEQ when both are on). Turn off to bypass presets without losing your curve.",
+                        title: "Default EQ presets",
+                        subtitle: "Apply Master and built-in EQ presets to audio apps.",
                         isOn: $engine.isGraphicEQEnabled
                     )
-
-                    DropletToggleRow(
-                        title: "Advanced mode",
-                        subtitle: "Use 10 frequency bands (32 Hz–16 kHz) instead of basic LOW, MID, and HIGH bands.",
-                        isOn: Binding(
-                            get: { engine.equalizerMode == .advanced },
-                            set: { isAdvanced in
-                                withAnimation(DroppyAnimation.state) {
-                                    engine.equalizerMode = isAdvanced ? .advanced : .basic
-                                }
-                            }
-                        )
-                    )
-
-                    DropletControlRow(
-                        title: "Appearance",
-                        infoTip: "Choose between native vertical Liquid Glass sliders or the interactive live spectrum waveform."
-                    ) {
-                        HStack(spacing: 8) {
-                            EqualizerAppearancePickerTile(
-                                appearance: .slider,
-                                mode: engine.equalizerMode,
-                                isSelected: engine.equalizerAppearance == .slider,
-                                onSelect: {
-                                    withAnimation(DroppyAnimation.state) {
-                                        engine.equalizerAppearance = .slider
-                                    }
-                                }
-                            )
-                            EqualizerAppearancePickerTile(
-                                appearance: .liveWaveform,
-                                mode: engine.equalizerMode,
-                                isSelected: engine.equalizerAppearance == .liveWaveform,
-                                onSelect: {
-                                    withAnimation(DroppyAnimation.state) {
-                                        engine.equalizerAppearance = .liveWaveform
-                                    }
-                                }
-                            )
-                        }
-                    }
 
                     settingsUnifiedPickerRow(
                         title: "Default EQ preset",
@@ -1489,6 +1752,8 @@ struct EqualizerBoostSettingsPage: View {
                             isEnabled: isEnabled
                         )
                     }
+                    .disabled(!engine.isGraphicEQEnabled)
+                    .opacity(engine.isGraphicEQEnabled ? 1 : 0.55)
 
                     DropletControlRow(
                         title: "Apply preset to active apps",
@@ -1498,6 +1763,7 @@ struct EqualizerBoostSettingsPage: View {
                             engine.applyDefaultPresetToAllApps(engine.defaultEQPreset)
                         }
                         .controlSize(.small)
+                        .disabled(!engine.isGraphicEQEnabled)
                     }
 
                     if !engine.masterEQ.isFlat(for: engine.equalizerMode) {
@@ -1513,14 +1779,56 @@ struct EqualizerBoostSettingsPage: View {
                             .controlSize(.small)
                         }
                     }
+
+                    if engine.shouldShowAutoEQCombineWarning(for: activeOutputUID) {
+                        autoEQCombineWarningRow(isCustomEQActive: engine.isCustomEQEnabled)
+                    }
                 }
             }
 
-            AutoEQSettingsSection(engine: engine)
+            DropletSettingsSection {
+                settingsSectionHeader("AutoEQ & Custom EQ")
+            } content: {
+                DropletSettingsCard {
+                    DropletSettingsPageLink(
+                        "AutoEQ Headphone Correction",
+                        subtitle: "Per-device headphone profiles & catalog search",
+                        page: AudioControlSettingsPageID.autoEQ,
+                        icon: DropletSettingsIconLoader.image(named: "EqualizerBoost")
+                    )
 
-            SavedEQPresetsSettingsSection(engine: engine)
+                    DropletSettingsPageLink(
+                        "Custom EQ presets",
+                        subtitle: "Create, edit, and manage custom EQ curves",
+                        page: AudioControlSettingsPageID.customEQPresets,
+                        icon: DropletSettingsIconLoader.image(named: "EqualizerBoost")
+                    )
+                }
+            }
+        }
+        .onAppear {
+            engine.beginObservingSurface()
+        }
+        .onDisappear {
+            engine.endObservingSurface()
+        }
+    }
+}
 
-            // Live EQ waveform sensitivity and low/low-mid noise settings
+// MARK: - Sub-Page: Live Waveform (Cosmetic Visualizer)
+
+struct LiveWaveformSettingsPage: View {
+    @Bindable var engine: DropletAudioEngine
+    @State private var didCopyWaveformSettings = false
+    @State private var pasteFeedback: WaveformPasteFeedback? = nil
+
+    private enum WaveformPasteFeedback: Equatable {
+        case pasted
+        case unrecognised
+    }
+
+    var body: some View {
+        DropletSettingsPage {
             DropletSettingsSection {
                 settingsSectionHeader("Live waveform")
             } content: {
@@ -2050,47 +2358,51 @@ struct LiveActivitySettingsPage: View {
 
     var body: some View {
         DropletSettingsPage {
-            DropletSettingsCard {
-                DropletToggleRow(
-                    title: "Global audio live activity",
-                    subtitle: "Show audio mute, microphone mute, boost, and focused app volume transitions in the notch.",
-                    isOn: $engine.liveActivityEnabled
-                )
-                DropletToggleRow(
-                    title: "Keep muted status beside notch",
-                    subtitle: "Keeps audio mute and microphone mute beside the notch while active. Boost only appears briefly when toggled.",
-                    isOn: $engine.showPersistentMuteBesideNotch
-                )
-                .disabled(!engine.liveActivityEnabled)
-
-                DropletControlRow(
-                    title: "How live activities look",
-                    infoTip: "Choose between an expanded card below the notch or a tight compact strip around it."
-                ) {
-                    HStack(spacing: 8) {
-                        LiveActivityStylePickerTile(
-                            style: .expanded,
-                            isSelected: engine.liveActivityStyle == .expanded,
-                            outputName: engine.activeOutputDisplayName,
-                            onSelect: {
-                                withAnimation(DroppyAnimation.state) {
-                                    engine.liveActivityStyle = .expanded
-                                }
-                            }
-                        )
-                        LiveActivityStylePickerTile(
-                            style: .compact,
-                            isSelected: engine.liveActivityStyle == .compact,
-                            outputName: engine.activeOutputDisplayName,
-                            onSelect: {
-                                withAnimation(DroppyAnimation.state) {
-                                    engine.liveActivityStyle = .compact
-                                }
-                            }
-                        )
-                    }
+            DropletSettingsSection {
+                settingsSectionHeader("Live Activity")
+            } content: {
+                DropletSettingsCard {
+                    DropletToggleRow(
+                        title: "Global audio live activity",
+                        subtitle: "Show audio mute, microphone mute, boost, and focused app volume transitions in the notch.",
+                        isOn: $engine.liveActivityEnabled
+                    )
+                    DropletToggleRow(
+                        title: "Keep muted status beside notch",
+                        subtitle: "Keeps audio mute and microphone mute beside the notch while active. Boost only appears briefly when toggled.",
+                        isOn: $engine.showPersistentMuteBesideNotch
+                    )
                     .disabled(!engine.liveActivityEnabled)
-                    .opacity(engine.liveActivityEnabled ? 1 : 0.45)
+
+                    DropletControlRow(
+                        title: "How live activities look",
+                        infoTip: "Choose between an expanded card below the notch or a tight compact strip around it."
+                    ) {
+                        HStack(spacing: 8) {
+                            LiveActivityStylePickerTile(
+                                style: .expanded,
+                                isSelected: engine.liveActivityStyle == .expanded,
+                                outputName: engine.activeOutputDisplayName,
+                                onSelect: {
+                                    withAnimation(DroppyAnimation.state) {
+                                        engine.liveActivityStyle = .expanded
+                                    }
+                                }
+                            )
+                            LiveActivityStylePickerTile(
+                                style: .compact,
+                                isSelected: engine.liveActivityStyle == .compact,
+                                outputName: engine.activeOutputDisplayName,
+                                onSelect: {
+                                    withAnimation(DroppyAnimation.state) {
+                                        engine.liveActivityStyle = .compact
+                                    }
+                                }
+                            )
+                        }
+                        .disabled(!engine.liveActivityEnabled)
+                        .opacity(engine.liveActivityEnabled ? 1 : 0.45)
+                    }
                 }
             }
 

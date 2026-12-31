@@ -565,9 +565,15 @@ public final class DropletAutoEQCatalogService {
         saveProfileToDisk(profile)
     }
 
+    public func deleteProfile(id: String) {
+        savedProfiles.removeValue(forKey: id)
+        let url = profilesDirectory.appendingPathComponent("\(id).json")
+        try? FileManager.default.removeItem(at: url)
+    }
+
     public func loadCatalogIfNeeded() async {
         if catalogState == .loaded || catalogState == .loading { return }
-        if let cached = loadCatalogFromCache() {
+        if let cached = loadCatalogFromCache(), !cached.isEmpty {
             catalog = cached
             catalogState = .loaded
             if isCatalogCacheStale() {
@@ -698,12 +704,27 @@ public final class DropletAutoEQCatalogService {
         for line in markdown.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix("- ["),
-                  let closeBracket = trimmed.range(of: "]("),
-                  let closeParen = trimmed.range(of: ")", range: closeBracket.upperBound..<trimmed.endIndex) else {
+                  let closeBracket = trimmed.range(of: "](") else {
                 continue
             }
+            var depth = 1
+            var closeParenStart: String.Index?
+            var cursor = closeBracket.upperBound
+            while cursor < trimmed.endIndex {
+                let ch = trimmed[cursor]
+                if ch == "(" { depth += 1 }
+                else if ch == ")" {
+                    depth -= 1
+                    if depth == 0 {
+                        closeParenStart = cursor
+                        break
+                    }
+                }
+                cursor = trimmed.index(after: cursor)
+            }
+            guard let closeParenStart else { continue }
             let name = String(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 3)..<closeBracket.lowerBound])
-            var rawPath = String(trimmed[closeBracket.upperBound..<closeParen.lowerBound])
+            var rawPath = String(trimmed[closeBracket.upperBound..<closeParenStart])
             if rawPath.hasPrefix("./") {
                 rawPath = String(rawPath.dropFirst(2))
             }

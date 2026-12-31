@@ -382,3 +382,36 @@ final class DropletBiquadEQProcessor: @unchecked Sendable {
         return true
     }
 }
+
+extension DropletAutoEQMath {
+    /// Evaluates the combined magnitude response (in dB) of cascaded 5-coeff biquad sections at `freq`.
+    public static func combinedMagnitudeDB(at freq: Double, coefficients: [Double], sampleRate: Double) -> Double {
+        guard freq > 0, sampleRate > 0, coefficients.count >= 5 else { return 0 }
+        let w = 2.0 * .pi * freq / sampleRate
+        let cosW = cos(w)
+        let cos2W = cos(2.0 * w)
+        let sinW = sin(w)
+        let sin2W = sin(2.0 * w)
+
+        var totalDB = 0.0
+        var i = 0
+        while i + 4 < coefficients.count {
+            let b0 = coefficients[i]
+            let b1 = coefficients[i + 1]
+            let b2 = coefficients[i + 2]
+            let a1 = coefficients[i + 3]
+            let a2 = coefficients[i + 4]
+
+            let numRe = b0 + b1 * cosW + b2 * cos2W
+            let numIm = -(b1 * sinW + b2 * sin2W)
+            let denRe = 1.0 + a1 * cosW + a2 * cos2W
+            let denIm = -(a1 * sinW + a2 * sin2W)
+
+            let numMag2 = numRe * numRe + numIm * numIm
+            let denMag2 = max(denRe * denRe + denIm * denIm, 1e-12)
+            totalDB += 10.0 * log10(max(numMag2 / denMag2, 1e-12))
+            i += 5
+        }
+        return totalDB
+    }
+}

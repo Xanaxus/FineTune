@@ -516,8 +516,14 @@ extension AdvancedAudioControlDroplet: SettingsPaneProviding, SettingsPagesProvi
             return scopedStorage(PreferredDevicesSettingsPage(engine: engine))
         case AudioControlSettingsPageID.equalizerBoost:
             return scopedStorage(EqualizerBoostSettingsPage(engine: engine))
+        case AudioControlSettingsPageID.autoEQ:
+            return scopedStorage(AutoEQSettingsPage(engine: engine))
+        case AudioControlSettingsPageID.customEQPresets:
+            return scopedStorage(CustomEQPresetsSettingsPage(engine: engine))
         case AudioControlSettingsPageID.liveActivity:
             return scopedStorage(LiveActivitySettingsPage(engine: engine))
+        case AudioControlSettingsPageID.liveWaveform:
+            return scopedStorage(LiveWaveformSettingsPage(engine: engine))
         default:
             return nil
         }
