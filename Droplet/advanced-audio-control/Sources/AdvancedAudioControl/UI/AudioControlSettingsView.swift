@@ -841,6 +841,12 @@ struct EqualizerBoostSettingsPage: View {
             } content: {
                 DropletSettingsCard {
                     DropletToggleRow(
+                        title: "Enable EQ & presets",
+                        subtitle: "Apply Master and app EQ presets (combines with AutoEQ when both are on). Turn off to bypass presets without losing your curve.",
+                        isOn: $engine.isGraphicEQEnabled
+                    )
+
+                    DropletToggleRow(
                         title: "Advanced mode",
                         subtitle: "Use 10 frequency bands (32 Hz–16 kHz) instead of basic LOW, MID, and HIGH bands.",
                         isOn: Binding(

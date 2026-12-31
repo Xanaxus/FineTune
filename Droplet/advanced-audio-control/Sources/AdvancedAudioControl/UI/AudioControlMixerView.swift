@@ -752,14 +752,26 @@ struct AudioControlEqualizerTileView: View {
     }
 
     private var presetMenuItems: [DropletLiquidMenuItem] {
-        var items: [DropletLiquidMenuItem] = []
+        var items: [DropletLiquidMenuItem] = DropletAudioEngine.EQPreset.allCases.map { preset in
+            DropletLiquidMenuItem(
+                title: preset.rawValue,
+                systemImage: preset.symbolName,
+                isSelected: currentEQ.isApproximatelyEqual(to: preset.eq, for: engine.equalizerMode),
+                action: {
+                    withAnimation(engine.sliderBarAnimationSpeed.eqAnimation) {
+                        engine.applyEQ(preset.eq, to: resolvedTarget)
+                    }
+                }
+            )
+        }
 
         if !engine.customEQPresets.isEmpty {
-            items.append(contentsOf: engine.customEQPresets.map { preset in
+            items.append(contentsOf: engine.customEQPresets.enumerated().map { idx, preset in
                 DropletLiquidMenuItem(
                     title: preset.name,
                     systemImage: "bookmark.fill",
                     isSelected: currentEQ.isApproximatelyEqual(to: preset.eq, for: engine.equalizerMode),
+                    beginsGroup: idx == 0,
                     action: {
                         withAnimation(engine.sliderBarAnimationSpeed.eqAnimation) {
                             engine.applyEQ(preset.eq, to: resolvedTarget)
@@ -768,20 +780,6 @@ struct AudioControlEqualizerTileView: View {
                 )
             })
         }
-
-        items.append(contentsOf: DropletAudioEngine.EQPreset.allCases.enumerated().map { idx, preset in
-            DropletLiquidMenuItem(
-                title: preset.rawValue,
-                systemImage: preset.symbolName,
-                isSelected: currentEQ.isApproximatelyEqual(to: preset.eq, for: engine.equalizerMode),
-                beginsGroup: idx == 0 && !engine.customEQPresets.isEmpty,
-                action: {
-                    withAnimation(engine.sliderBarAnimationSpeed.eqAnimation) {
-                        engine.applyEQ(preset.eq, to: resolvedTarget)
-                    }
-                }
-            )
-        })
 
         let savedAutoEQs = engine.autoEQCatalogService.savedProfiles.values
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -856,6 +854,21 @@ struct AudioControlEqualizerTileView: View {
                 .accessibilityLabel("EQ Presets")
 
                 Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(DroppyAnimation.state) {
+                        engine.isGraphicEQEnabled.toggle()
+                    }
+                } label: {
+                    Image(systemName: "power")
+                }
+                .buttonStyle(DroppyWashCircleButtonStyle(
+                    diameter: 24,
+                    tone: engine.isGraphicEQEnabled ? .accent(AudioMixerPalette.eqBlue) : .neutral,
+                    usesAdaptiveForegrounds: false
+                ))
+                .help(engine.isGraphicEQEnabled ? "EQ & Presets On — Click to bypass" : "EQ & Presets Bypassed — Click to enable")
+                .accessibilityLabel(engine.isGraphicEQEnabled ? "EQ & Presets On" : "EQ & Presets Bypassed")
 
                 if let autoEQ = activeDeviceAutoEQ {
                     Button {

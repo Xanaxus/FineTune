@@ -301,6 +301,13 @@ public final class DropletAudioEngine {
 
     // Master EQ applied globally across all active audio apps
     public var masterEQ: DropletThreeBandEQ = .flat
+    public var isGraphicEQEnabled: Bool = true {
+        didSet {
+            guard oldValue != isGraphicEQEnabled else { return }
+            syncAllTapEQs()
+            persistPreferences(PrefKey.graphicEQEnabled)
+        }
+    }
 
     // AutoEQ headphone/speaker correction (per output device UID)
     public let autoEQCatalogService = DropletAutoEQCatalogService()
@@ -619,6 +626,7 @@ public final class DropletAudioEngine {
         static let waveformSensitivity = "eq.waveformSensitivity"
         static let equalizerMode = "eq.mode"
         static let equalizerAppearance = "eq.appearance"
+        static let graphicEQEnabled = "eq.graphicEQEnabled"
         static let autoEQSelections = "eq.autoEQSelections"
         static let autoEQPreampEnabled = "eq.autoEQPreampEnabled"
         static let autoEQProfiles = "eq.autoEQProfiles"
@@ -1332,7 +1340,8 @@ public final class DropletAudioEngine {
 
     /// Effective EQ applied to `app` (Master EQ summed with per-app EQ in the active mode).
     private func effectiveEQ(for app: DropletAudioApp, masterOverride: DropletThreeBandEQ? = nil) -> DropletThreeBandEQ {
-        (masterOverride ?? masterEQ).combined(with: app.eq, mode: equalizerMode)
+        guard isGraphicEQEnabled else { return .flat }
+        return (masterOverride ?? masterEQ).combined(with: app.eq, mode: equalizerMode)
     }
 
     private func needsLiveSpectrum(for pid: pid_t) -> Bool {
@@ -2328,8 +2337,8 @@ public final class DropletAudioEngine {
             || app.isMuted
             || isGlobalMuted
             || app.routedDeviceUID != nil
-            || (effectiveMaster.isEnabled && !effectiveMaster.isFlat(for: equalizerMode))
-            || (app.eq.isEnabled && !app.eq.isFlat(for: equalizerMode))
+            || (isGraphicEQEnabled && effectiveMaster.isEnabled && !effectiveMaster.isFlat(for: equalizerMode))
+            || (isGraphicEQEnabled && app.eq.isEnabled && !app.eq.isFlat(for: equalizerMode))
             || activeAutoEQProfile(for: targetUID) != nil
             || (deviceBoostMultipliers[targetUID] ?? 1.0) > 1.005
     }
@@ -3860,6 +3869,7 @@ public final class DropletAudioEngine {
         sliderBarAnimationSpeed = prefs.value(forKey: PrefKey.sliderBarAnimationSpeed, default: .human)
         equalizerMode = prefs.value(forKey: PrefKey.equalizerMode, default: .basic)
         equalizerAppearance = prefs.value(forKey: PrefKey.equalizerAppearance, default: .liveWaveform)
+        isGraphicEQEnabled = prefs.value(forKey: PrefKey.graphicEQEnabled, default: true)
         autoEQSelections = prefs.value(forKey: PrefKey.autoEQSelections, default: [:])
         autoEQPreampEnabled = prefs.value(forKey: PrefKey.autoEQPreampEnabled, default: true)
         let storedProfiles: [String: DropletAutoEQProfile] = prefs.value(forKey: PrefKey.autoEQProfiles, default: [:])
@@ -3958,6 +3968,8 @@ public final class DropletAudioEngine {
                 prefs.setValue(customEQPresets, forKey: PrefKey.customEQPresets)
             case PrefKey.equalizerMode:
                 prefs.setValue(equalizerMode, forKey: PrefKey.equalizerMode)
+            case PrefKey.graphicEQEnabled:
+                prefs.setValue(isGraphicEQEnabled, forKey: PrefKey.graphicEQEnabled)
             case PrefKey.equalizerAppearance:
                 prefs.setValue(equalizerAppearance, forKey: PrefKey.equalizerAppearance)
             default:
