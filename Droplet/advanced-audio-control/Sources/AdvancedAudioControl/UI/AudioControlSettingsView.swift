@@ -702,14 +702,48 @@ private struct AutoEQSettingsSection: View {
     }
 }
 
-// MARK: - Saved Custom EQ Presets Settings Section
+// MARK: - Saved Custom EQ Presets Settings Section (3-Level Editor)
+
+private enum PresetCustomizationLevel: String, CaseIterable, Identifiable {
+    case threeBand = "Level 1 · 3-Band"
+    case tenBand = "Level 2 · 10-Band"
+    case parametric = "Level 3 · Parametric"
+
+    var id: String { rawValue }
+}
 
 private struct SavedEQPresetsSettingsSection: View {
     let engine: DropletAudioEngine
+    @State private var level: PresetCustomizationLevel = .threeBand
     @State private var presetName: String = ""
+
+    // Level 1: 3-Band
     @State private var draftLowDB: Double = 0
     @State private var draftMidDB: Double = 0
     @State private var draftHighDB: Double = 0
+
+    // Level 2: 10-Band + Preamp
+    @State private var draftTenBands: [Double] = Array(repeating: 0, count: DropletThreeBandEQ.bandCount)
+    @State private var draftTenBandPreamp: Double = 0
+    @State private var livePreviewTenBand: Bool = false
+
+    // Level 3: Parametric Curve (AutoEQ profile)
+    @State private var draftParametricPreamp: Double = -4.0
+    @State private var draftParametricFilters: [DropletAutoEQFilter] = [
+        DropletAutoEQFilter(type: .lowShelf, frequency: 105, gainDB: 3.5, q: 0.71),
+        DropletAutoEQFilter(type: .peaking, frequency: 1000, gainDB: -1.5, q: 1.41),
+        DropletAutoEQFilter(type: .highShelf, frequency: 8000, gainDB: 2.0, q: 0.71)
+    ]
+    @State private var selectedFilterIndex: Int = 0
+    @State private var draftParametricText: String = ""
+    @State private var showingParametricImporter: Bool = false
+    @State private var livePreviewParametric: Bool = false
+
+    private var targetOutputUID: String {
+        engine.resolvedGlobalMasterUID.isEmpty
+            ? (engine.outputDevices.first?.uid ?? "")
+            : engine.resolvedGlobalMasterUID
+    }
 
     var body: some View {
         DropletSettingsSection {
@@ -717,58 +751,189 @@ private struct SavedEQPresetsSettingsSection: View {
         } content: {
             DropletSettingsCard {
                 DropletControlRow(
-                    title: "Create preset",
+                    title: "Customization level",
+                    infoTip: "Level 1: 3-Band · Level 2: 10-Band + Preamp · Level 3: Interactive Parametric Curve synced with EqualizerAPO text."
+                ) {
+                    Picker("Customization level", selection: $level) {
+                        ForEach(PresetCustomizationLevel.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .labelsHidden()
+                    .droppyNativeSegmentedPickerStyle(size: .header)
+                    .fixedSize()
+                }
+
+                DropletControlRow(
+                    title: "Preset name",
                     infoTip: "Saved presets are stored in Droppy preferences and persist across updates."
                 ) {
                     HStack(spacing: 6) {
                         TextField("", text: $presetName, prompt: Text("Preset name"))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 150)
+                            .frame(width: 155)
 
-                        Button("From Master") {
-                            draftLowDB = Double(engine.masterEQ.lowDB)
-                            draftMidDB = Double(engine.masterEQ.midDB)
-                            draftHighDB = Double(engine.masterEQ.highDB)
+                        if level != .parametric {
+                            Button("From Master") {
+                                loadFromMaster()
+                            }
+                            .controlSize(.small)
                         }
-                        .controlSize(.small)
 
-                        Button("Save") {
-                            let eq = DropletThreeBandEQ(
-                                lowDB: draftLowDB,
-                                midDB: draftMidDB,
-                                highDB: draftHighDB,
-                                isEnabled: true
-                            )
-                            engine.saveCustomEQPreset(name: presetName, eq: eq)
-                            presetName = ""
+                        Button(level == .parametric ? "Save & Apply" : "Save") {
+                            saveCurrentDraft()
                         }
                         .controlSize(.small)
                         .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
 
-                DropletSliderRow(
-                    title: "Low",
-                    value: String(format: "%+.1f dB", draftLowDB),
-                    binding: $draftLowDB,
-                    range: -12...12,
-                    step: 0.5
-                )
-                DropletSliderRow(
-                    title: "Mid",
-                    value: String(format: "%+.1f dB", draftMidDB),
-                    binding: $draftMidDB,
-                    range: -12...12,
-                    step: 0.5
-                )
-                DropletSliderRow(
-                    title: "High",
-                    value: String(format: "%+.1f dB", draftHighDB),
-                    binding: $draftHighDB,
-                    range: -12...12,
-                    step: 0.5
-                )
+                switch level {
+                case .threeBand:
+                    DropletSliderRow(
+                        title: "Low",
+                        value: String(format: "%+.1f dB", draftLowDB),
+                        binding: $draftLowDB,
+                        range: -12...12,
+                        step: 0.5
+                    )
+                    DropletSliderRow(
+                        title: "Mid",
+                        value: String(format: "%+.1f dB", draftMidDB),
+                        binding: $draftMidDB,
+                        range: -12...12,
+                        step: 0.5
+                    )
+                    DropletSliderRow(
+                        title: "High",
+                        value: String(format: "%+.1f dB", draftHighDB),
+                        binding: $draftHighDB,
+                        range: -12...12,
+                        step: 0.5
+                    )
+
+                case .tenBand:
+                    DropletToggleRow(
+                        title: "Live preview on Master",
+                        subtitle: "Hear 10-band and preamp changes immediately while dragging sliders.",
+                        isOn: $livePreviewTenBand
+                    )
+
+                    DropletStackedRow(
+                        title: "10-Band graphic equalizer",
+                        infoTip: "Preamp (-12 to +12 dB) + 10 ISO bands (32 Hz to 16 kHz)."
+                    ) {
+                        TenBandSettingsEditor(
+                            preampDB: $draftTenBandPreamp,
+                            bandsDB: $draftTenBands,
+                            onChange: {
+                                if livePreviewTenBand {
+                                    let eq = DropletThreeBandEQ(
+                                        bandsDB: draftTenBands,
+                                        preampDB: draftTenBandPreamp,
+                                        isEnabled: true
+                                    )
+                                    engine.previewMasterEQ(eq)
+                                }
+                            },
+                            onCommit: {
+                                if livePreviewTenBand {
+                                    let eq = DropletThreeBandEQ(
+                                        bandsDB: draftTenBands,
+                                        preampDB: draftTenBandPreamp,
+                                        isEnabled: true
+                                    )
+                                    engine.setMasterEQ(eq)
+                                }
+                            }
+                        )
+                    }
+
+                case .parametric:
+                    DropletToggleRow(
+                        title: "Live preview on output device",
+                        subtitle: "Applies the parametric curve to the active output device while editing.",
+                        isOn: $livePreviewParametric
+                    )
+
+                    DropletSliderRow(
+                        title: "Preamp",
+                        value: String(format: "%+.1f dB", draftParametricPreamp),
+                        binding: Binding(
+                            get: { draftParametricPreamp },
+                            set: { next in
+                                draftParametricPreamp = next
+                                syncTextFromParametricFilters()
+                                previewParametricIfNeeded()
+                            }
+                        ),
+                        range: -12...12,
+                        step: 0.5
+                    )
+
+                    DropletStackedRow(
+                        title: "Frequency response curve (20 Hz – 20 kHz)",
+                        infoTip: "Drag control points to adjust frequency and gain. Syncs two-way with EqualizerAPO ParametricEQ.txt below."
+                    ) {
+                        ParametricCurveSettingsEditor(
+                            filters: $draftParametricFilters,
+                            selectedIndex: $selectedFilterIndex,
+                            onChange: {
+                                syncTextFromParametricFilters()
+                                previewParametricIfNeeded()
+                            }
+                        )
+                    }
+
+                    DropletStackedRow(
+                        title: "EqualizerAPO ParametricEQ.txt",
+                        infoTip: "Paste or import EqualizerAPO filter lines — edits update the curve above."
+                    ) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextEditor(text: $draftParametricText)
+                                .font(.system(size: 11, design: .monospaced))
+                                .frame(height: 76)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
+                                )
+                                .onChange(of: draftParametricText) { _, newValue in
+                                    syncParametricFiltersFromText(newValue)
+                                }
+
+                            HStack(spacing: 6) {
+                                Button("Import .txt") {
+                                    showingParametricImporter = true
+                                }
+                                .controlSize(.small)
+
+                                Button("Add band") {
+                                    guard draftParametricFilters.count < DropletAutoEQProfile.maxFilters else { return }
+                                    draftParametricFilters.append(
+                                        DropletAutoEQFilter(type: .peaking, frequency: 2000, gainDB: 0, q: 1.41)
+                                    )
+                                    selectedFilterIndex = draftParametricFilters.count - 1
+                                    syncTextFromParametricFilters()
+                                    previewParametricIfNeeded()
+                                }
+                                .controlSize(.small)
+                                .disabled(draftParametricFilters.count >= DropletAutoEQProfile.maxFilters)
+
+                                Button("Remove band") {
+                                    guard draftParametricFilters.indices.contains(selectedFilterIndex),
+                                          draftParametricFilters.count > 1 else { return }
+                                    draftParametricFilters.remove(at: selectedFilterIndex)
+                                    selectedFilterIndex = max(0, min(selectedFilterIndex, draftParametricFilters.count - 1))
+                                    syncTextFromParametricFilters()
+                                    previewParametricIfNeeded()
+                                }
+                                .controlSize(.small)
+                                .disabled(draftParametricFilters.count <= 1)
+                            }
+                        }
+                    }
+                }
 
                 ForEach(engine.customEQPresets) { preset in
                     DropletControlRow(title: preset.name) {
@@ -797,6 +962,426 @@ private struct SavedEQPresetsSettingsSection: View {
                 }
             }
         }
+        .onAppear {
+            if draftParametricText.isEmpty {
+                syncTextFromParametricFilters()
+            }
+        }
+        .fileImporter(
+            isPresented: $showingParametricImporter,
+            allowedContentTypes: [.plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let text = try? String(contentsOf: url, encoding: .utf8) {
+                    draftParametricText = text
+                    syncParametricFiltersFromText(text)
+                    if presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        presetName = url.deletingPathExtension().lastPathComponent
+                            .replacingOccurrences(of: " ParametricEQ", with: "")
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadFromMaster() {
+        draftLowDB = Double(engine.masterEQ.lowDB)
+        draftMidDB = Double(engine.masterEQ.midDB)
+        draftHighDB = Double(engine.masterEQ.highDB)
+        draftTenBands = engine.masterEQ.effectiveTenBandGainsDB(for: .advanced).map { Double($0) }
+        draftTenBandPreamp = engine.masterEQ.preampDB
+    }
+
+    private func saveCurrentDraft() {
+        let trimmed = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        switch level {
+        case .threeBand:
+            let eq = DropletThreeBandEQ(
+                lowDB: draftLowDB,
+                midDB: draftMidDB,
+                highDB: draftHighDB,
+                isEnabled: true
+            )
+            engine.saveCustomEQPreset(name: trimmed, eq: eq)
+            presetName = ""
+
+        case .tenBand:
+            let eq = DropletThreeBandEQ(
+                bandsDB: draftTenBands,
+                preampDB: draftTenBandPreamp,
+                isEnabled: true
+            )
+            engine.saveCustomEQPreset(name: trimmed, eq: eq)
+            presetName = ""
+
+        case .parametric:
+            let profile = DropletAutoEQProfile(
+                id: DropletAutoEQParser.slugify(trimmed),
+                name: trimmed,
+                source: .imported,
+                preampDB: Float(draftParametricPreamp),
+                filters: draftParametricFilters,
+                measuredBy: "Custom"
+            )
+            if !targetOutputUID.isEmpty {
+                engine.selectAutoEQProfile(profile, forDeviceUID: targetOutputUID)
+            } else {
+                engine.autoEQCatalogService.saveProfile(profile)
+            }
+            presetName = ""
+        }
+    }
+
+    private func syncTextFromParametricFilters() {
+        var lines = [String(format: "Preamp: %.1f dB", draftParametricPreamp)]
+        for (idx, filter) in draftParametricFilters.enumerated() {
+            let code: String
+            switch filter.type {
+            case .peaking: code = "PK"
+            case .lowShelf: code = "LSC"
+            case .highShelf: code = "HSC"
+            }
+            lines.append(
+                String(
+                    format: "Filter %d: ON %@ Fc %.0f Hz Gain %.1f dB Q %.2f",
+                    idx + 1,
+                    code,
+                    filter.frequency,
+                    filter.gainDB,
+                    filter.q
+                )
+            )
+        }
+        let formatted = lines.joined(separator: "\n")
+        if draftParametricText != formatted {
+            draftParametricText = formatted
+        }
+    }
+
+    private func syncParametricFiltersFromText(_ text: String) {
+        guard let parsed = DropletAutoEQParser.parse(text: text, name: "Draft", source: .imported) else {
+            return
+        }
+        draftParametricPreamp = Double(parsed.preampDB)
+        draftParametricFilters = parsed.filters
+        selectedFilterIndex = min(selectedFilterIndex, max(0, parsed.filters.count - 1))
+        previewParametricIfNeeded()
+    }
+
+    private func previewParametricIfNeeded() {
+        guard livePreviewParametric, !targetOutputUID.isEmpty else { return }
+        let profile = DropletAutoEQProfile(
+            id: "__live_preview__",
+            name: "Preview",
+            source: .imported,
+            preampDB: Float(draftParametricPreamp),
+            filters: draftParametricFilters
+        )
+        engine.selectAutoEQProfile(profile, forDeviceUID: targetOutputUID)
+    }
+}
+
+private struct TenBandSettingsEditor: View {
+    @Binding var preampDB: Double
+    @Binding var bandsDB: [Double]
+    let onChange: () -> Void
+    let onCommit: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
+                verticalBandSlider(label: "Preamp", value: $preampDB, accent: .orange)
+
+                Divider()
+                    .frame(height: 112)
+
+                ForEach(0..<DropletThreeBandEQ.bandCount, id: \.self) { idx in
+                    verticalBandSlider(
+                        label: DropletThreeBandEQ.isoFrequencyLabels[idx],
+                        value: Binding(
+                            get: { bandsDB.indices.contains(idx) ? bandsDB[idx] : 0 },
+                            set: { next in
+                                if bandsDB.indices.contains(idx) {
+                                    bandsDB[idx] = next
+                                }
+                            }
+                        ),
+                        accent: .accentColor
+                    )
+                }
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.black.opacity(0.86))
+            )
+        }
+    }
+
+    private func verticalBandSlider(label: String, value: Binding<Double>, accent: Color) -> some View {
+        VStack(spacing: 4) {
+            Text(String(format: "%+.0f", value.wrappedValue))
+                .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.72))
+
+            GeometryReader { geo in
+                let h = max(geo.size.height, 1)
+                let norm = (value.wrappedValue + 12.0) / 24.0
+                let knobY = h * (1.0 - norm)
+
+                ZStack {
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.16))
+                        .frame(width: 4)
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.32))
+                        .frame(width: 12, height: 1)
+
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 12, height: 12)
+                        .position(x: geo.size.width * 0.5, y: knobY)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            let clampedY = min(max(drag.location.y, 0), h)
+                            let ratio = 1.0 - (clampedY / h)
+                            let rawDB = (ratio * 24.0) - 12.0
+                            value.wrappedValue = (rawDB * 2.0).rounded() / 2.0
+                            onChange()
+                        }
+                        .onEnded { _ in
+                            onCommit()
+                        }
+                )
+            }
+            .frame(height: 92)
+
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.72))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct ParametricCurveSettingsEditor: View {
+    @Binding var filters: [DropletAutoEQFilter]
+    @Binding var selectedIndex: Int
+    let onChange: () -> Void
+
+    private static let minFreq: Double = 20.0
+    private static let maxFreq: Double = 20_000.0
+    private static let minDB: Double = -12.0
+    private static let maxDB: Double = 12.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GeometryReader { geo in
+                let size = geo.size
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.black.opacity(0.88))
+
+                    Canvas { ctx, canvasSize in
+                        drawGrid(in: ctx, size: canvasSize)
+                        drawResponseCurve(in: ctx, size: canvasSize)
+                    }
+
+                    ForEach(Array(filters.enumerated()), id: \.offset) { idx, filter in
+                        let pt = point(for: filter, in: size)
+                        let isSelected = idx == selectedIndex
+                        Circle()
+                            .fill(isSelected ? Color.cyan : Color.orange)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(.white, lineWidth: isSelected ? 2 : 1)
+                            )
+                            .frame(width: isSelected ? 14 : 10, height: isSelected ? 14 : 10)
+                            .position(pt)
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { drag in
+                                        selectedIndex = idx
+                                        let nextFreq = freq(forX: drag.location.x, width: size.width)
+                                        let nextGain = gain(forY: drag.location.y, height: size.height)
+                                        filters[idx] = DropletAutoEQFilter(
+                                            type: filter.type,
+                                            frequency: nextFreq,
+                                            gainDB: Float(nextGain),
+                                            q: filter.q
+                                        )
+                                        onChange()
+                                    }
+                            )
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .frame(height: 150)
+
+            if filters.indices.contains(selectedIndex) {
+                let current = filters[selectedIndex]
+                HStack(spacing: 8) {
+                    Picker("Type", selection: Binding(
+                        get: { current.type },
+                        set: { nextType in
+                            filters[selectedIndex] = DropletAutoEQFilter(
+                                type: nextType,
+                                frequency: current.frequency,
+                                gainDB: current.gainDB,
+                                q: current.q
+                            )
+                            onChange()
+                        }
+                    )) {
+                        Text("PK").tag(DropletAutoEQFilter.FilterType.peaking)
+                        Text("LSC").tag(DropletAutoEQFilter.FilterType.lowShelf)
+                        Text("HSC").tag(DropletAutoEQFilter.FilterType.highShelf)
+                    }
+                    .labelsHidden()
+                    .droppyNativeSegmentedPickerStyle(size: .compact)
+                    .fixedSize()
+
+                    Text(String(format: "%.0f Hz · %+.1f dB", current.frequency, current.gainDB))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 4) {
+                        Text("Q")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Slider(
+                            value: Binding(
+                                get: { current.q },
+                                set: { nextQ in
+                                    filters[selectedIndex] = DropletAutoEQFilter(
+                                        type: current.type,
+                                        frequency: current.frequency,
+                                        gainDB: current.gainDB,
+                                        q: nextQ
+                                    )
+                                    onChange()
+                                }
+                            ),
+                            in: 0.3...6.0,
+                            step: 0.05
+                        )
+                        .frame(width: 90)
+                        Text(String(format: "%.2f", current.q))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func x(forFreq freq: Double, width: CGFloat) -> CGFloat {
+        let clamped = min(max(freq, Self.minFreq), Self.maxFreq)
+        let norm = (log10(clamped) - log10(Self.minFreq)) / (log10(Self.maxFreq) - log10(Self.minFreq))
+        return CGFloat(norm) * max(width, 1)
+    }
+
+    private func freq(forX x: CGFloat, width: CGFloat) -> Double {
+        let norm = min(max(Double(x / max(width, 1)), 0), 1)
+        let logVal = log10(Self.minFreq) + norm * (log10(Self.maxFreq) - log10(Self.minFreq))
+        return (pow(10.0, logVal)).rounded()
+    }
+
+    private func y(forGain gain: Double, height: CGFloat) -> CGFloat {
+        let norm = (gain - Self.minDB) / (Self.maxDB - Self.minDB)
+        return CGFloat(1.0 - norm) * max(height, 1)
+    }
+
+    private func gain(forY y: CGFloat, height: CGFloat) -> Double {
+        let norm = 1.0 - min(max(Double(y / max(height, 1)), 0), 1)
+        let raw = Self.minDB + norm * (Self.maxDB - Self.minDB)
+        return (raw * 10.0).rounded() / 10.0
+    }
+
+    private func point(for filter: DropletAutoEQFilter, in size: CGSize) -> CGPoint {
+        CGPoint(
+            x: x(forFreq: filter.frequency, width: size.width),
+            y: y(forGain: Double(filter.gainDB), height: size.height)
+        )
+    }
+
+    private func drawGrid(in ctx: GraphicsContext, size: CGSize) {
+        for f in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
+            let px = x(forFreq: f, width: size.width)
+            var p = Path()
+            p.move(to: CGPoint(x: px, y: 0))
+            p.addLine(to: CGPoint(x: px, y: size.height))
+            ctx.stroke(p, with: .color(.white.opacity(0.08)), lineWidth: 1)
+        }
+        for db in [-6.0, 0.0, 6.0] {
+            let py = y(forGain: db, height: size.height)
+            var p = Path()
+            p.move(to: CGPoint(x: 0, y: py))
+            p.addLine(to: CGPoint(x: size.width, y: py))
+            ctx.stroke(p, with: .color(.white.opacity(db == 0 ? 0.22 : 0.08)), lineWidth: 1)
+        }
+    }
+
+    private func drawResponseCurve(in ctx: GraphicsContext, size: CGSize) {
+        let coeffs = DropletAutoEQMath.coefficientsForAutoEQFilters(filters, sampleRate: 48_000)
+        guard coeffs.count >= 5 else { return }
+
+        var path = Path()
+        let steps = 120
+        for step in 0...steps {
+            let px = CGFloat(step) / CGFloat(steps) * size.width
+            let f = freq(forX: px, width: size.width)
+            let db = combinedMagnitudeDB(at: f, coefficients: coeffs, sampleRate: 48_000)
+            let py = y(forGain: min(max(db, Self.minDB), Self.maxDB), height: size.height)
+            if step == 0 {
+                path.move(to: CGPoint(x: px, y: py))
+            } else {
+                path.addLine(to: CGPoint(x: px, y: py))
+            }
+        }
+        ctx.stroke(path, with: .color(.cyan), lineWidth: 2)
+    }
+
+    private func combinedMagnitudeDB(at freq: Double, coefficients: [Double], sampleRate: Double) -> Double {
+        let w = 2.0 * .pi * freq / sampleRate
+        let cosW = cos(w)
+        let cos2W = cos(2.0 * w)
+        let sinW = sin(w)
+        let sin2W = sin(2.0 * w)
+
+        var totalDB = 0.0
+        var i = 0
+        while i + 4 < coefficients.count {
+            let b0 = coefficients[i]
+            let b1 = coefficients[i + 1]
+            let b2 = coefficients[i + 2]
+            let a1 = coefficients[i + 3]
+            let a2 = coefficients[i + 4]
+
+            let numRe = b0 + b1 * cosW + b2 * cos2W
+            let numIm = -(b1 * sinW + b2 * sin2W)
+            let denRe = 1.0 + a1 * cosW + a2 * cos2W
+            let denIm = -(a1 * sinW + a2 * sin2W)
+
+            let numMag2 = numRe * numRe + numIm * numIm
+            let denMag2 = max(denRe * denRe + denIm * denIm, 1e-12)
+            totalDB += 10.0 * log10(max(numMag2 / denMag2, 1e-12))
+            i += 5
+        }
+        return totalDB
     }
 }
 
